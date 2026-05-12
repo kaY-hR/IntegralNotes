@@ -1661,6 +1661,15 @@ textarea:focus-visible {
   background: #ffffff;
 }
 
+.editor-surface .milkdown .editor-workspace-embed__frame--scaled {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  max-height: none;
+  transform-origin: top left;
+}
+
 .editor-surface .milkdown .editor-workspace-embed--inline .editor-workspace-embed__frame,
 .editor-surface .milkdown .editor-workspace-embed--inline .editor-workspace-embed__markdown {
   min-height: 140px;

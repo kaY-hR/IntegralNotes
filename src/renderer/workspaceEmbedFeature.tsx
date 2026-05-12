@@ -36,6 +36,13 @@ interface WorkspaceEmbedFeatureOptions {
   uploadImage: (file: File) => Promise<string>;
 }
 
+interface AutoFrameLayout {
+  frameHeight: number;
+  frameWidth: number;
+  scale: number;
+  surfaceHeight: number;
+}
+
 type WorkspaceEmbedOpenTarget =
   | {
       kind: "managed-data-note";
@@ -423,8 +430,11 @@ function WorkspaceEmbedPanel({
 }): JSX.Element {
   const cleanupResizeListenersRef = useRef<(() => void) | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const [autoFrameLayout, setAutoFrameLayout] = useState<AutoFrameLayout | null>(null);
   const [draftSource, setDraftSource] = useState(source);
+  const [frameLoadRevision, setFrameLoadRevision] = useState(0);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [resolution, setResolution] = useState<WorkspaceEmbedResolution>(createLoadingResolution());
   const [surfaceHeight, setSurfaceHeight] = useState<number | null>(null);
@@ -435,7 +445,9 @@ function WorkspaceEmbedPanel({
     setDraftSource(source);
     cleanupResizeListenersRef.current?.();
     cleanupResizeListenersRef.current = null;
+    setAutoFrameLayout(null);
     setSurfaceHeight(extractWorkspaceEmbedHeight(source));
+    setFrameLoadRevision(0);
     setUploadError(null);
   }, [source]);
 
@@ -473,10 +485,145 @@ function WorkspaceEmbedPanel({
   const minimumSurfaceHeight = getMinimumEmbedHeight(mode, resolution.kind);
   const shouldAutoSizeImage =
     resolution.kind === "image" && persistedSurfaceHeight === null && surfaceHeight === null;
+  const shouldMeasureFrame = resolution.kind === "frame";
+  const shouldUseAutoFrameHeight =
+    shouldMeasureFrame && persistedSurfaceHeight === null && surfaceHeight === null;
   const currentSurfaceHeight = shouldAutoSizeImage
     ? null
-    : clampNumber(surfaceHeight ?? defaultSurfaceHeight, minimumSurfaceHeight, 1200);
+    : shouldUseAutoFrameHeight && autoFrameLayout
+      ? autoFrameLayout.surfaceHeight
+      : clampNumber(surfaceHeight ?? defaultSurfaceHeight, minimumSurfaceHeight, MAX_EMBED_SURFACE_HEIGHT);
   const openTarget = resolution.kind === "loading" ? null : resolution.openTarget;
+  const frameClassName = [
+    "editor-workspace-embed__frame",
+    shouldMeasureFrame && autoFrameLayout ? "editor-workspace-embed__frame--scaled" : ""
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const frameStyle =
+    shouldMeasureFrame && autoFrameLayout
+      ? {
+          height: `${autoFrameLayout.frameHeight}px`,
+          transform: `scale(${autoFrameLayout.scale})`,
+          width: `${autoFrameLayout.frameWidth}px`
+        }
+      : undefined;
+
+  useEffect(() => {
+    if (!shouldMeasureFrame || isCollapsed) {
+      setAutoFrameLayout(null);
+      return;
+    }
+
+    const frameElement = frameRef.current;
+    const surfaceElement = surfaceRef.current;
+
+    if (!frameElement || !surfaceElement) {
+      return;
+    }
+
+    let animationFrameId: number | null = null;
+    let cleanupDocumentObservers: (() => void) | null = null;
+    const cleanupCallbacks: Array<() => void> = [];
+
+    const measure = (): void => {
+      if (animationFrameId !== null) {
+        window.cancelAnimationFrame(animationFrameId);
+      }
+
+      animationFrameId = window.requestAnimationFrame(() => {
+        animationFrameId = null;
+        const nextLayout = calculateAutoFrameLayout(frameElement, surfaceElement, minimumSurfaceHeight);
+
+        setAutoFrameLayout((currentLayout) =>
+          areAutoFrameLayoutsEqual(currentLayout, nextLayout) ? currentLayout : nextLayout
+        );
+      });
+    };
+
+    const installDocumentObservers = (): void => {
+      cleanupDocumentObservers?.();
+      cleanupDocumentObservers = null;
+
+      const frameDocument = getFrameDocument(frameElement);
+      const rootElement = frameDocument?.documentElement ?? null;
+
+      if (!frameDocument || !rootElement) {
+        return;
+      }
+
+      const documentCleanupCallbacks: Array<() => void> = [];
+
+      if (typeof ResizeObserver !== "undefined") {
+        const documentResizeObserver = new ResizeObserver(measure);
+        documentResizeObserver.observe(rootElement);
+
+        if (frameDocument.body) {
+          documentResizeObserver.observe(frameDocument.body);
+        }
+
+        documentCleanupCallbacks.push(() => {
+          documentResizeObserver.disconnect();
+        });
+      }
+
+      const mutationObserver = new MutationObserver(measure);
+      mutationObserver.observe(rootElement, {
+        attributes: true,
+        childList: true,
+        characterData: true,
+        subtree: true
+      });
+      documentCleanupCallbacks.push(() => {
+        mutationObserver.disconnect();
+      });
+
+      cleanupDocumentObservers = (): void => {
+        for (const cleanup of documentCleanupCallbacks) {
+          cleanup();
+        }
+      };
+    };
+
+    const handleFrameLoad = (): void => {
+      installDocumentObservers();
+      measure();
+    };
+
+    if (typeof ResizeObserver !== "undefined") {
+      const surfaceResizeObserver = new ResizeObserver(measure);
+      surfaceResizeObserver.observe(surfaceElement);
+      cleanupCallbacks.push(() => {
+        surfaceResizeObserver.disconnect();
+      });
+    }
+
+    frameElement.addEventListener("load", handleFrameLoad);
+    cleanupCallbacks.push(() => {
+      frameElement.removeEventListener("load", handleFrameLoad);
+    });
+
+    installDocumentObservers();
+    measure();
+
+    const timeoutIds = [80, 250, 1000].map((delay) => window.setTimeout(measure, delay));
+
+    return () => {
+      if (animationFrameId !== null) {
+        window.cancelAnimationFrame(animationFrameId);
+      }
+
+      for (const timeoutId of timeoutIds) {
+        window.clearTimeout(timeoutId);
+      }
+
+      cleanupDocumentObservers?.();
+
+      for (const cleanup of cleanupCallbacks) {
+        cleanup();
+      }
+    };
+  }, [frameLoadRevision, isCollapsed, minimumSurfaceHeight, shouldMeasureFrame, source]);
 
   const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const surfaceElement = surfaceRef.current;
@@ -496,7 +643,11 @@ function WorkspaceEmbedPanel({
 
     const handleResizePointerMove = (pointerEvent: PointerEvent): void => {
       const nextHeight = Math.round(
-        clampNumber(startHeight + (pointerEvent.clientY - startY), minimumSurfaceHeight, 1200)
+        clampNumber(
+          startHeight + (pointerEvent.clientY - startY),
+          minimumSurfaceHeight,
+          MAX_EMBED_SURFACE_HEIGHT
+        )
       );
 
       latestHeight = nextHeight;
@@ -655,10 +806,15 @@ function WorkspaceEmbedPanel({
 
           {resolution.kind === "frame" ? (
             <iframe
-              className="editor-workspace-embed__frame"
+              className={frameClassName}
+              onLoad={() => {
+                setFrameLoadRevision((currentRevision) => currentRevision + 1);
+              }}
+              ref={frameRef}
               sandbox={resolution.sandbox}
               src={resolution.src}
               srcDoc={resolution.srcDoc}
+              style={frameStyle}
               title={resolution.title}
             />
           ) : null}
@@ -1007,6 +1163,121 @@ function getMinimumEmbedHeight(
   return mode === "inline" ? 140 : 180;
 }
 
+function calculateAutoFrameLayout(
+  frameElement: HTMLIFrameElement,
+  surfaceElement: HTMLElement,
+  minimumSurfaceHeight: number
+): AutoFrameLayout | null {
+  const availableWidth = Math.floor(surfaceElement.clientWidth);
+
+  if (!Number.isFinite(availableWidth) || availableWidth <= 0) {
+    return null;
+  }
+
+  const contentSize = measureFrameContentSize(frameElement);
+
+  if (!contentSize) {
+    return null;
+  }
+
+  const frameWidth = Math.max(contentSize.width, availableWidth);
+  const frameHeight = Math.max(contentSize.height, minimumSurfaceHeight);
+  const scale = Math.min(1, availableWidth / frameWidth);
+
+  return {
+    frameHeight: Math.ceil(frameHeight),
+    frameWidth: Math.ceil(frameWidth),
+    scale: Math.round(scale * 1000) / 1000,
+    surfaceHeight: Math.ceil(
+      clampNumber(frameHeight * scale, minimumSurfaceHeight, MAX_AUTO_FRAME_SURFACE_HEIGHT)
+    )
+  };
+}
+
+function measureFrameContentSize(
+  frameElement: HTMLIFrameElement
+): { height: number; width: number } | null {
+  const frameDocument = getFrameDocument(frameElement);
+  const rootElement = frameDocument?.documentElement ?? null;
+
+  if (!frameDocument || !rootElement) {
+    return null;
+  }
+
+  const bodyElement = frameDocument.body;
+  const bodyRect = bodyElement?.getBoundingClientRect();
+  const rootRect = rootElement.getBoundingClientRect();
+  const width = maxFiniteMeasurement([
+    frameElement.clientWidth,
+    rootElement.clientWidth,
+    rootElement.offsetWidth,
+    rootElement.scrollWidth,
+    bodyElement?.clientWidth ?? 0,
+    bodyElement?.offsetWidth ?? 0,
+    bodyElement?.scrollWidth ?? 0,
+    rootRect.width,
+    bodyRect?.width ?? 0
+  ]);
+  const height = maxFiniteMeasurement([
+    frameElement.clientHeight,
+    rootElement.clientHeight,
+    rootElement.offsetHeight,
+    rootElement.scrollHeight,
+    bodyElement?.clientHeight ?? 0,
+    bodyElement?.offsetHeight ?? 0,
+    bodyElement?.scrollHeight ?? 0,
+    rootRect.height,
+    bodyRect?.height ?? 0
+  ]);
+
+  if (width <= 0 || height <= 0) {
+    return null;
+  }
+
+  return {
+    height: Math.ceil(height),
+    width: Math.ceil(width)
+  };
+}
+
+function maxFiniteMeasurement(values: number[]): number {
+  return values.reduce((maximum, value) => {
+    if (!Number.isFinite(value) || value <= 0) {
+      return maximum;
+    }
+
+    return Math.max(maximum, value);
+  }, 0);
+}
+
+function getFrameDocument(frameElement: HTMLIFrameElement): Document | null {
+  try {
+    return frameElement.contentDocument;
+  } catch {
+    return null;
+  }
+}
+
+function areAutoFrameLayoutsEqual(
+  left: AutoFrameLayout | null,
+  right: AutoFrameLayout | null
+): boolean {
+  if (left === right) {
+    return true;
+  }
+
+  if (!left || !right) {
+    return false;
+  }
+
+  return (
+    Math.abs(left.frameHeight - right.frameHeight) <= 1 &&
+    Math.abs(left.frameWidth - right.frameWidth) <= 1 &&
+    Math.abs(left.scale - right.scale) <= 0.001 &&
+    Math.abs(left.surfaceHeight - right.surfaceHeight) <= 1
+  );
+}
+
 function clampNumber(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), maximum);
 }
@@ -1082,6 +1353,9 @@ const STANDARD_IMAGE_EXTENSIONS = new Set([
   ".tiff",
   ".webp"
 ]);
+
+const MAX_EMBED_SURFACE_HEIGHT = 1200;
+const MAX_AUTO_FRAME_SURFACE_HEIGHT = 4096;
 
 function escapeHtml(value: string): string {
   return value
