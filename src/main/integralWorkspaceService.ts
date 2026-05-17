@@ -66,6 +66,7 @@ import {
   toDisplayPath
 } from "./pathTokens";
 import { listPackagePythonBlockExports } from "./packageService";
+import { runShimadzuLcMeasurement } from "./shimadzuLcSyncService";
 
 const execFileAsync = promisify(execFile);
 
@@ -87,6 +88,7 @@ const GENERAL_ANALYSIS_PLUGIN_ID = "general-analysis";
 const DISPLAY_BLOCK_TYPE = "dataset-view";
 const SHIMADZU_PLUGIN_ID = "shimadzu-lc";
 const SHIMADZU_BLOCK_TYPE = "run-sequence";
+const SHIMADZU_REPORT_FILENAME = "00_report.html";
 const STANDARD_GRAPHS_PLUGIN_ID = "integralnotes.standard-graphs";
 
 const HTML_EXTENSIONS = new Set([".htm", ".html"]);
@@ -779,7 +781,12 @@ export class IntegralWorkspaceService {
     }
 
     if (definition.source === "external-plugin") {
-      return this.executeExternalPluginBlock(resolvedBlock, definition);
+      return this.executeExternalPluginBlock(
+        normalizedBlock,
+        resolvedBlock,
+        definition,
+        request.sourceNotePath ?? null
+      );
     }
 
     return this.executeGeneralAnalysisBlock(
@@ -1351,14 +1358,20 @@ export class IntegralWorkspaceService {
   }
 
   private async executeExternalPluginBlock(
-    block: IntegralBlockDocument,
-    definition: IntegralBlockTypeDefinition
+    sourceBlock: IntegralBlockDocument,
+    resolvedBlock: IntegralBlockDocument,
+    definition: IntegralBlockTypeDefinition,
+    sourceNotePath: string | null
   ): Promise<ExecuteIntegralBlockResult> {
     const externalPlugin = definition.externalPlugin;
     const defaultAction = externalPlugin?.actions?.[0];
 
     if (!externalPlugin) {
       throw new Error(`external plugin 情報が見つかりません: ${definition.pluginId}`);
+    }
+
+    if (definition.pluginId === SHIMADZU_PLUGIN_ID && definition.blockType === SHIMADZU_BLOCK_TYPE) {
+      return this.executeShimadzuLcBlock(sourceBlock, resolvedBlock, definition, sourceNotePath);
     }
 
     if (!defaultAction) {
@@ -1368,12 +1381,12 @@ export class IntegralWorkspaceService {
     const result = await this.pluginRegistry.executeAction({
       actionId: defaultAction.id,
       blockType: externalPlugin.runtimeBlockType,
-      params: block.params,
-      payload: JSON.stringify(block, null, 2)
+      params: resolvedBlock.params,
+      payload: JSON.stringify(resolvedBlock, null, 2)
     });
 
     return {
-      block,
+      block: resolvedBlock,
       createdDatasets: [],
       finishedAt: result.finishedAt,
       logLines: result.logLines,
@@ -1383,6 +1396,160 @@ export class IntegralWorkspaceService {
       updatedReferenceFiles: [],
       workNoteMarkdownToAppend: null
     };
+  }
+
+  private async executeShimadzuLcBlock(
+    sourceBlock: IntegralBlockDocument,
+    resolvedBlock: IntegralBlockDocument,
+    definition: IntegralBlockTypeDefinition,
+    sourceNotePath: string | null
+  ): Promise<ExecuteIntegralBlockResult> {
+    const outputSlot =
+      definition.outputSlots.find((slot) => slot.name === "raw-result") ??
+      definition.outputSlots[0];
+
+    if (!outputSlot) {
+      throw new Error("shimadzu-lc output slot が定義されていません。");
+    }
+
+    const outputExtension =
+      getIntegralSlotPrimaryExtension(outputSlot, DATASET_JSON_EXTENSION) ?? DATASET_JSON_EXTENSION;
+
+    if (!isIntegralBundleExtension(outputExtension)) {
+      throw new Error("shimadzu-lc output は .idts dataset として定義してください。");
+    }
+
+    const executionBlockId = resolvedBlock.id ?? sourceBlock.id ?? createOpaqueId("BLK");
+    const plannedOutputPath = await this.resolvePlannedOutputPath(
+      resolvedBlock.outputs[outputSlot.name] ?? null,
+      outputSlot,
+      definition.title
+    );
+    const nextDatasetId = createOpaqueId("DTS");
+    const datasetName = resolveOutputDisplayName(plannedOutputPath, outputSlot.name);
+    const datasetManifestPath = createDatasetManifestPathInDirectory(
+      plannedOutputPath,
+      datasetName,
+      nextDatasetId
+    );
+    const datasetAbsolutePath = this.resolveWorkspacePath(plannedOutputPath);
+    const datasetManifestAbsolutePath = this.resolveWorkspacePath(datasetManifestPath);
+
+    if (await pathExists(datasetManifestAbsolutePath)) {
+      throw new Error(
+        `output folder 内の dataset manifest は既に存在します。削除するか別の folder を指定してください: ${datasetManifestPath}`
+      );
+    }
+
+    await this.ensureOutputDatasetDirectory(datasetAbsolutePath, plannedOutputPath);
+
+    const outputDatasetPlanMap = new Map([
+      [
+        outputSlot.name,
+        {
+          createdAt: new Date().toISOString(),
+          dataPath: plannedOutputPath,
+          datatype: outputSlot.datatype?.trim() || null,
+          datasetId: nextDatasetId,
+          manifestPath: datasetManifestPath,
+          name: datasetName,
+          noteTargetId:
+            (await this.resolveOutputSlotSharedNoteTargetId(outputSlot, resolvedBlock.inputs)) ??
+            undefined
+        }
+      ]
+    ]);
+    const reportMarkdownTarget = toCanonicalWorkspaceTarget(
+      `${plannedOutputPath}/${SHIMADZU_REPORT_FILENAME}`
+    );
+    const startedAt = new Date().toISOString();
+    const methodSlot = definition.inputSlots.find((slot) => slot.name === "method") ?? null;
+    const methodReference = methodSlot ? resolvedBlock.inputs[methodSlot.name] ?? null : null;
+    const methodInputPath =
+      methodSlot && methodReference
+        ? await this.resolveInputExecutionPath(methodReference, methodSlot)
+        : null;
+    const pluginRootPath = await resolveShimadzuPluginRootPath(
+      await this.pluginRegistry.resolvePluginRootPath(SHIMADZU_PLUGIN_ID),
+      path.join(process.cwd(), "plugins", SHIMADZU_PLUGIN_ID)
+    );
+
+    try {
+      const measurement = await runShimadzuLcMeasurement({
+        batchTemplatePath: null,
+        methodInputPath,
+        outputDirectoryPath: datasetAbsolutePath,
+        params: isJsonRecord(resolvedBlock.params) ? resolvedBlock.params : {},
+        pluginRootPath
+      });
+      const createdOutputDatasetMap = await this.createOutputDatasetsFromPlans(
+        outputDatasetPlanMap,
+        executionBlockId
+      );
+      const createdDataset = createdOutputDatasetMap.get(outputSlot.name) ?? null;
+      await this.workspaceService.syncManagedDataNotes();
+
+      const outputReferences = {
+        ...sourceBlock.outputs,
+        [outputSlot.name]: createdDataset?.datasetId ?? nextDatasetId
+      };
+      const workNoteMarkdownToAppend = buildWorkNoteProjectionMarkdown(
+        outputSlot.autoInsertToWorkNote ? [reportMarkdownTarget] : []
+      );
+      const updatedReferenceFiles =
+        sourceNotePath && sourceBlock.id
+          ? await this.appendProjectedOutputsToDataNotes(
+              sourceNotePath,
+              sourceBlock.id,
+              definition.outputSlots,
+              resolvedBlock.inputs,
+              {
+                [outputSlot.name]: reportMarkdownTarget
+              }
+            )
+          : [];
+      const finishedAt = new Date().toISOString();
+
+      return {
+        block: {
+          ...sourceBlock,
+          inputs: {
+            ...sourceBlock.inputs,
+            ...resolvedBlock.inputs
+          },
+          outputs: outputReferences
+        },
+        createdDatasets: createdDataset ? [createdDataset] : [],
+        finishedAt,
+        logLines: measurement.logLines,
+        startedAt,
+        status: "success",
+        summary: `${definition.title} を実行しました。HTML レポートを生成しました。`,
+        updatedReferenceFiles,
+        workNoteMarkdownToAppend
+      };
+    } catch (error) {
+      const finishedAt = new Date().toISOString();
+      const message = toErrorMessage(error);
+
+      return {
+        block: {
+          ...sourceBlock,
+          inputs: {
+            ...sourceBlock.inputs,
+            ...resolvedBlock.inputs
+          }
+        },
+        createdDatasets: [],
+        finishedAt,
+        logLines: [message],
+        startedAt,
+        status: "error",
+        summary: `${definition.title} の実行に失敗しました。`,
+        updatedReferenceFiles: [],
+        workNoteMarkdownToAppend: null
+      };
+    }
   }
 
   private async appendProjectedOutputsToDataNotes(
@@ -3345,7 +3512,9 @@ function buildShimadzuBlockType(
     ],
     outputSlots: [
       {
-        datatype: "shimadzu-lc/raw-result",
+        autoInsertToWorkNote: true,
+        datatype: "shimadzu-lc/run-result",
+        extension: ".idts",
         name: "raw-result"
       }
     ],
@@ -3448,10 +3617,15 @@ function normalizeBlockDocument(
       definition.title,
       analysisResultDirectory
     ),
-    params: normalizeIntegralParams(
-      isJsonRecord(block.params) ? block.params : {},
-      definition.paramsSchema
-    ),
+    params:
+      definition.source === "external-plugin"
+        ? isJsonRecord(block.params)
+          ? block.params
+          : {}
+        : normalizeIntegralParams(
+            isJsonRecord(block.params) ? block.params : {},
+            definition.paramsSchema
+          ),
     plugin: definition.pluginId
   };
 }
@@ -5357,6 +5531,23 @@ function buildResolvedPluginViewer(
   };
 }
 
+async function resolveShimadzuPluginRootPath(
+  installedPluginRootPath: string | null,
+  developmentPluginRootPath: string
+): Promise<string | null> {
+  for (const candidate of [installedPluginRootPath, developmentPluginRootPath]) {
+    if (!candidate) {
+      continue;
+    }
+
+    if (await pathExists(path.join(candidate, "SyncTemplates", "batch-template.txt"))) {
+      return candidate;
+    }
+  }
+
+  return installedPluginRootPath ?? ((await pathExists(developmentPluginRootPath)) ? developmentPluginRootPath : null);
+}
+
 async function readPluginViewerPayload(
   absolutePath: string,
   extension: string
@@ -5389,6 +5580,10 @@ function escapeHtmlAttribute(value: string): string {
 
 function isJsonRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function isMissingPathError(error: unknown): boolean {

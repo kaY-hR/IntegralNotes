@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-electron/
 out/
+.tmp/
 scripts/backup.bat
 scripts/submit.bat
 .integralnotes-dev.local.json

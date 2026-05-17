@@ -16,15 +16,30 @@ import {
 interface ExternalPluginBlockRendererProps {
   block: IntegralBlockDocument;
   definition: IntegralBlockTypeDefinition;
+  onRunBlock?: () => void;
   onUpdateParams: (nextParams: Record<string, unknown>) => void;
+  runState?: PluginBlockRunState;
 }
+
+interface PluginBlockRunState {
+  finishedAt: string | null;
+  logLines: string[];
+  startedAt: string | null;
+  status: "error" | "idle" | "running" | "success";
+  summary: string | null;
+}
+
+const SHIMADZU_PLUGIN_ID = "shimadzu-lc";
 
 export function ExternalPluginBlockRenderer({
   block,
   definition,
-  onUpdateParams
+  onRunBlock,
+  onUpdateParams,
+  runState
 }: ExternalPluginBlockRendererProps): JSX.Element {
   const externalPlugin = definition.externalPlugin;
+  const runActionsThroughBlockExecution = definition.pluginId === SHIMADZU_PLUGIN_ID;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [rendererDocument, setRendererDocument] = useState<string | null>(null);
   const [frameRevision, setFrameRevision] = useState(0);
@@ -33,6 +48,10 @@ export function ExternalPluginBlockRenderer({
   const [actionState, setActionState] = useState<PluginRenderActionStatePayload>(
     createIdleActionState()
   );
+  const effectiveActionState =
+    runActionsThroughBlockExecution && runState
+      ? toPluginActionState(runState, externalPlugin?.actions?.[0]?.id ?? null)
+      : actionState;
 
   useEffect(() => {
     if (externalPlugin?.rendererMode !== "iframe") {
@@ -96,12 +115,12 @@ export function ExternalPluginBlockRenderer({
 
     frameWindow.postMessage(
       {
-        payload: actionState,
+        payload: effectiveActionState,
         type: PLUGIN_RENDER_ACTION_STATE_MESSAGE_TYPE
       },
       "*"
     );
-  }, [actionState, frameReadyToken, rendererDocument]);
+  }, [effectiveActionState, frameReadyToken, rendererDocument]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent): void => {
@@ -134,7 +153,12 @@ export function ExternalPluginBlockRenderer({
           ? payload.actionId.trim()
           : null;
 
-      if (!actionId || !externalPlugin || actionState.status === "running") {
+      if (!actionId || !externalPlugin || effectiveActionState.status === "running") {
+        return;
+      }
+
+      if (runActionsThroughBlockExecution) {
+        onRunBlock?.();
         return;
       }
 
@@ -191,7 +215,14 @@ export function ExternalPluginBlockRenderer({
     return () => {
       window.removeEventListener("message", handleMessage);
     };
-  }, [actionState.status, block, externalPlugin, onUpdateParams]);
+  }, [
+    block,
+    effectiveActionState.status,
+    externalPlugin,
+    onRunBlock,
+    onUpdateParams,
+    runActionsThroughBlockExecution
+  ]);
 
   if (externalPlugin?.rendererMode !== "iframe") {
     return (
@@ -274,6 +305,24 @@ function createIdleActionState(): PluginRenderActionStatePayload {
     startedAt: null,
     status: "idle",
     summary: null
+  };
+}
+
+function toPluginActionState(
+  runState: PluginBlockRunState,
+  actionId: string | null
+): PluginRenderActionStatePayload {
+  if (runState.status === "idle") {
+    return createIdleActionState();
+  }
+
+  return {
+    actionId,
+    finishedAt: runState.finishedAt,
+    logLines: runState.logLines,
+    startedAt: runState.startedAt,
+    status: runState.status,
+    summary: runState.summary
   };
 }
 
