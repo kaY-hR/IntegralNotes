@@ -168,6 +168,12 @@ const FALLBACK_MODELS: AiChatModelOption[] = [
   },
   {
     contextWindow: 1_000_000,
+    id: "anthropic/claude-opus-4.7",
+    label: "Claude Opus 4.7",
+    provider: "anthropic"
+  },
+  {
+    contextWindow: 1_000_000,
     id: "anthropic/claude-sonnet-4.6",
     label: "Claude Sonnet 4.6",
     provider: "anthropic"
@@ -196,7 +202,12 @@ const MODEL_EXCLUSION_TOKENS = [
   "video"
 ];
 const PREFERRED_MODEL_IDS = new Map(
-  ["openai/gpt-5.4", "anthropic/claude-sonnet-4.6", "google/gemini-3-flash"].map(
+  [
+    "openai/gpt-5.4",
+    "anthropic/claude-opus-4.7",
+    "anthropic/claude-sonnet-4.6",
+    "google/gemini-3-flash"
+  ].map(
     (modelId, index) => [modelId, index] as const
   )
 );
@@ -1115,13 +1126,15 @@ export class AiChatService {
       const payload = (await response.json()) as {
         data?: unknown;
       };
-      const models = Array.isArray(payload.data)
-        ? deduplicateModels(payload.data.map(normalizeGatewayModel).filter(isDefined))
+      const liveModels = Array.isArray(payload.data)
+        ? payload.data.map(normalizeGatewayModel).filter(isDefined)
         : [];
 
-      if (models.length === 0) {
+      if (liveModels.length === 0) {
         throw new Error("AI Gateway model endpoint returned no usable chat models.");
       }
+
+      const models = deduplicateModels([...FALLBACK_MODELS, ...liveModels]);
 
       this.modelCatalogCache = {
         models,
