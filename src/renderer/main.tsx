@@ -40,14 +40,31 @@ function logRendererDiagnostic(
   }
 }
 
-window.addEventListener("error", (event) => {
-  logRendererDiagnostic("window-error", {
-    colno: event.colno,
-    filename: event.filename,
-    lineno: event.lineno,
-    message: event.message
-  });
-});
+function isResizeObserverLoopError(message: string): boolean {
+  return (
+    message === "ResizeObserver loop completed with undelivered notifications." ||
+    message === "ResizeObserver loop limit exceeded"
+  );
+}
+
+window.addEventListener(
+  "error",
+  (event) => {
+    if (isResizeObserverLoopError(event.message)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+
+    logRendererDiagnostic("window-error", {
+      colno: event.colno,
+      filename: event.filename,
+      lineno: event.lineno,
+      message: event.message
+    });
+  },
+  true
+);
 
 window.addEventListener("unhandledrejection", (event) => {
   logRendererDiagnostic("unhandled-rejection", {

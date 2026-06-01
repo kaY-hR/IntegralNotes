@@ -7,6 +7,28 @@
       content="width=device-width, initial-scale=1.0"
     />
     <title>IntegralNotes Prototype</title>
+    <script>
+      (() => {
+        const isResizeObserverLoopError = (message) =>
+          message === "ResizeObserver loop completed with undelivered notifications." ||
+          message === "ResizeObserver loop limit exceeded";
+
+        window.addEventListener(
+          "error",
+          (event) => {
+            const message = event.message || event.error?.message || "";
+
+            if (!isResizeObserverLoopError(message)) {
+              return;
+            }
+
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          },
+          true
+        );
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

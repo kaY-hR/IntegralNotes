@@ -2020,6 +2020,32 @@ export function MilkdownEditor({
       return;
     }
 
+    if (definition.pythonStock && !definition.pythonStock.imported) {
+      try {
+        const result = await window.integralNotes.importGlobalScriptToWorkspace({
+          relativePath: definition.pythonStock.globalRelativePath
+        });
+
+        if (result.cancelled) {
+          return;
+        }
+
+        if (result.workspaceChanged) {
+          const snapshot = await window.integralNotes.syncWorkspace();
+
+          if (snapshot) {
+            onWorkspaceSnapshotChanged(snapshot, result.message);
+          }
+        }
+
+        const catalog = await window.integralNotes.getIntegralAssetCatalog();
+        onIntegralAssetCatalogChanged(catalog);
+      } catch (error) {
+        onWorkspaceLinkError(error instanceof Error ? error.message : String(error));
+        return;
+      }
+    }
+
     if (definition.pythonPackage && !definition.pythonPackage.imported) {
       try {
         const result = await window.integralNotes.importPackagePythonBlock({
