@@ -925,7 +925,7 @@
         const params = isRecord(block.params) ? { ...block.params } : {};
         const points = readGradientPoints(params["time-prog"]);
         const analysisTime = readNumber(params["analysis-time"]) ?? inferAnalysisTime(points);
-        const gradientSettings = deriveStaticGradientSettings(points, analysisTime);
+        const gradientSettings = deriveStaticGradientSettings(params, points, analysisTime);
 
         root.innerHTML = `
           <div class="note-shell">
@@ -1127,7 +1127,7 @@
         });
 
         root.querySelectorAll("[data-gradient-setting]").forEach((input) => {
-          input.addEventListener("change", () => {
+          const commitInput = () => {
             const key = input.getAttribute("data-gradient-setting");
             const nextValue = readNumber(input.value);
 
@@ -1137,6 +1137,20 @@
             }
 
             commitStaticGradientSetting(params, gradientSettings, key, nextValue);
+          };
+
+          input.addEventListener("change", () => {
+            commitInput();
+          });
+
+          input.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter") {
+              return;
+            }
+
+            event.preventDefault();
+            commitInput();
+            input.blur();
           });
         });
       }
@@ -1173,7 +1187,7 @@
         }
 
         const nextEndTime = nextSettings.initialHoldTime + nextSettings.gradientTime;
-        const nextAnalysisTime = Math.max(nextEndTime, nextSettings.analysisEndTime);
+        const nextAnalysisTime = Math.max(nextSettings.analysisEndTime, 0);
         commitParams(
           previousParams,
           [
@@ -1199,6 +1213,13 @@
         const nextParams = {
           ...previousParams,
           "analysis-time": roundNumber(Math.max(analysisTime, 0)),
+          "final-conc": roundNumber(nextPoints.at(-1)?.conc ?? DEFAULT_FINAL_CONC),
+          "final-switch-time": roundNumber(nextPoints.at(-1)?.time ?? 0),
+          "gradient-time": roundNumber(
+            Math.max((nextPoints.at(-1)?.time ?? 0) - (nextPoints[1]?.time ?? 0), 0)
+          ),
+          "initial-conc": roundNumber(nextPoints[0]?.conc ?? DEFAULT_INITIAL_CONC),
+          "initial-hold-time": roundNumber(nextPoints[1]?.time ?? 0),
           "time-prog": nextPoints.map((point) => ({
             time: roundNumber(point.time),
             Conc: roundNumber(point.conc)
@@ -1227,7 +1248,32 @@
         );
       }
 
-      function deriveStaticGradientSettings(points, analysisTime) {
+      function deriveStaticGradientSettings(params, points, analysisTime) {
+        const fallback = inferStaticGradientSettings(points, analysisTime);
+        const initialConc = clamp(readNumber(params["initial-conc"]) ?? fallback.initialConc, 0, 100);
+        const finalConc = clamp(readNumber(params["final-conc"]) ?? fallback.finalConc, 0, 100);
+        const initialHoldTime = Math.max(
+          readNumber(params["initial-hold-time"]) ?? fallback.initialHoldTime,
+          0
+        );
+        const gradientTime = Math.max(
+          readNumber(params["gradient-time"]) ?? fallback.gradientTime,
+          0
+        );
+        const finalSwitchTime = Math.max(initialHoldTime + gradientTime, initialHoldTime);
+        const analysisEndTime = Math.max(analysisTime, 0);
+
+        return {
+          analysisEndTime,
+          finalConc,
+          finalSwitchTime,
+          gradientTime,
+          initialConc,
+          initialHoldTime
+        };
+      }
+
+      function inferStaticGradientSettings(points, analysisTime) {
         if (points.length === 0) {
           const endTime = DEFAULT_INITIAL_HOLD_TIME + DEFAULT_GRADIENT_TIME;
           return {
@@ -1247,8 +1293,7 @@
         const initialHoldTime = inferInitialHoldTime(points, initialConc);
         const gradientEndTime = Math.max(peakPoint?.time ?? initialHoldTime, initialHoldTime);
         const gradientTime = Math.max(gradientEndTime - initialHoldTime, 0);
-        const minimumAnalysisTime = initialHoldTime + gradientTime;
-        const analysisEndTime = Math.max(analysisTime, minimumAnalysisTime);
+        const analysisEndTime = Math.max(analysisTime, 0);
 
         return {
           analysisEndTime,

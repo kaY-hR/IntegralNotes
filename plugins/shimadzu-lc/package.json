@@ -12,6 +12,8 @@
   "files": [
     "integral-plugin.json",
     "renderer",
-    "host"
+    "host",
+    "SyncTemplates",
+    "docs"
   ]
 }

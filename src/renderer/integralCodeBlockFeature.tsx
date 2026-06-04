@@ -1597,13 +1597,38 @@ function IntegralBlockPanel({
             <ExternalPluginBlockRenderer
               block={parsed.block}
               definition={blockDefinition}
+              onRunBlock={onRun}
               onUpdateParams={onUpdateParams}
+              runState={runState}
             />
           )}
 
           {isCollapsed ? null : paramsForm}
 
           {isCollapsed ? null : slotAssignments}
+
+          {!isCollapsed && isExecutedBlock ? (
+            <div className="integral-code-block__runbar">
+              <div className="integral-code-block__runbar-actions">
+                <button
+                  className="integral-code-block__button integral-code-block__button--ghost"
+                  disabled={runState.status === "running"}
+                  onClick={onUndo}
+                  type="button"
+                >
+                  {runState.status === "running" ? "Undo 中..." : "Undo"}
+                </button>
+                <button
+                  className="integral-code-block__button integral-code-block__button--ghost"
+                  disabled={runState.status === "running"}
+                  onClick={onDeleteBlock}
+                  type="button"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         {!isCollapsed && inlineError ? (
@@ -1611,6 +1636,8 @@ function IntegralBlockPanel({
             <strong>{inlineError}</strong>
           </div>
         ) : null}
+
+        {!isCollapsed && runState.status !== "idle" ? <RunStateView runState={runState} /> : null}
 
         {!isCollapsed && slotDialogState ? (
           <DatasetPickerDialog

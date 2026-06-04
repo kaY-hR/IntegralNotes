@@ -274,9 +274,12 @@ function parseIntegralYamlSource(content: string): ParsedIntegralBlockSource | n
         id: readOptionalString(parsed.id) ?? undefined,
         inputs: normalizeInputMap(parsed.in ?? parsed.inputs),
         outputs: normalizeSlotReferenceMap(parsed.out ?? parsed.outputs),
-        params: definition
-          ? normalizeIntegralParams(rawParams, definition.paramsSchema)
-          : rawParams,
+        params:
+          definition?.source === "external-plugin"
+            ? rawParams
+            : definition
+              ? normalizeIntegralParams(rawParams, definition.paramsSchema)
+              : rawParams,
         plugin
       }
     };

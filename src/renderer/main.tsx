@@ -7,6 +7,13 @@ import "flexlayout-react/style/light.css";
 import { App } from "./App";
 import "./styles.css";
 
+function isResizeObserverLoopError(message: unknown): boolean {
+  return (
+    message === "ResizeObserver loop completed with undelivered notifications." ||
+    message === "ResizeObserver loop limit exceeded"
+  );
+}
+
 function toErrorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
@@ -38,13 +45,6 @@ function logRendererDiagnostic(
   } catch {
     // Diagnostics must not affect app startup.
   }
-}
-
-function isResizeObserverLoopError(message: string): boolean {
-  return (
-    message === "ResizeObserver loop completed with undelivered notifications." ||
-    message === "ResizeObserver loop limit exceeded"
-  );
 }
 
 window.addEventListener(

@@ -59,6 +59,11 @@ export class PluginRegistry {
       .sort((left, right) => left.displayName.localeCompare(right.displayName, "ja"));
   }
 
+  async resolvePluginRootPath(pluginId: string): Promise<string | null> {
+    const plugin = await this.findPluginById(pluginId);
+    return plugin?.rootPath ?? null;
+  }
+
   async loadRendererDocument(pluginId: string): Promise<string> {
     const plugin = await this.findPluginById(pluginId);
 

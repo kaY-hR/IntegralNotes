@@ -4,7 +4,7 @@
   "namespace": "shimadzu-lc",
   "displayName": "Shimadzu LC",
   "version": "0.1.0",
-  "description": "LC sequence 系 block を提供する plugin",
+  "description": "LabSolutions Sync 経由で LC linear gradient の実行と結果表示を行う plugin",
   "renderer": {
     "entry": "renderer/index.html",
     "mode": "iframe"
@@ -17,7 +17,7 @@
     {
       "type": "run-sequence",
       "title": "LC Linear Gradient",
-      "description": "勾配プログラムを編集し、LC シーケンスを実行する。",
+      "description": "勾配プログラムを編集し、LabSolutions Sync 経由で LC 分析を実行する。",
       "actions": [
         {
           "id": "execute",
