@@ -73,6 +73,12 @@ export interface IntegralBlockTypeDefinition {
     packageVersion: string;
     sourcePackagePath: string;
   };
+  pythonStock?: {
+    globalRelativePath: string;
+    imported: boolean;
+    sourceStockPath: string;
+    targetScriptPath: string;
+  };
   source: "builtin" | "external-plugin" | "python-callable";
   title: string;
 }

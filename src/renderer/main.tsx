@@ -30,19 +30,6 @@ function toErrorMessage(error: unknown): string {
   }
 }
 
-window.addEventListener(
-  "error",
-  (event) => {
-    if (!isResizeObserverLoopError(event.message)) {
-      return;
-    }
-
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  },
-  true
-);
-
 function logRendererDiagnostic(
   event: string,
   details: Record<string, boolean | null | number | string | undefined>
@@ -60,18 +47,24 @@ function logRendererDiagnostic(
   }
 }
 
-window.addEventListener("error", (event) => {
-  if (isResizeObserverLoopError(event.message)) {
-    return;
-  }
+window.addEventListener(
+  "error",
+  (event) => {
+    if (isResizeObserverLoopError(event.message)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
 
-  logRendererDiagnostic("window-error", {
-    colno: event.colno,
-    filename: event.filename,
-    lineno: event.lineno,
-    message: event.message
-  });
-});
+    logRendererDiagnostic("window-error", {
+      colno: event.colno,
+      filename: event.filename,
+      lineno: event.lineno,
+      message: event.message
+    });
+  },
+  true
+);
 
 window.addEventListener("unhandledrejection", (event) => {
   logRendererDiagnostic("unhandled-rejection", {

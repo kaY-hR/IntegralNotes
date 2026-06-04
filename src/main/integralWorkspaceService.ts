@@ -62,6 +62,7 @@ import {
 } from "./frontmatter";
 import {
   expandPathTokens,
+  getGlobalAnalysisScriptRootPaths,
   shortenPathWithTokens,
   toDisplayPath
 } from "./pathTokens";
@@ -235,6 +236,12 @@ interface PythonCallableSummary {
     packageId: string;
     packageVersion: string;
     sourcePackagePath: string;
+  };
+  stockImport?: {
+    globalRelativePath: string;
+    imported: boolean;
+    sourceStockPath: string;
+    targetScriptPath: string;
   };
   scriptPath: string;
   source: "external" | "workspace";
@@ -2386,9 +2393,15 @@ export class IntegralWorkspaceService {
 
   private async readPythonCallableSummaries(): Promise<PythonCallableSummary[]> {
     const rootPath = this.getRootPath();
-    const [workspacePythonRelativePaths, packagePythonBlocks] = await Promise.all([
+    const globalScriptRootPaths = getGlobalAnalysisScriptRootPaths();
+    const [workspacePythonRelativePaths, packagePythonBlocks, stockCallables] = await Promise.all([
       collectWorkspacePythonRelativePaths(rootPath),
-      listPackagePythonBlockExports(rootPath)
+      listPackagePythonBlockExports(rootPath),
+      Promise.all(
+        globalScriptRootPaths.map((globalScriptRootPath) =>
+          this.readGlobalStockPythonCallableSummaries(globalScriptRootPath)
+        )
+      ).then((entries) => entries.flat())
     ]);
     const workspaceCallables = (
       await Promise.all(
@@ -2424,7 +2437,8 @@ export class IntegralWorkspaceService {
     ).flat();
     const callables = deduplicatePythonCallables([
       ...workspaceCallables,
-      ...packageCallables
+      ...packageCallables,
+      ...stockCallables
     ]);
 
     return callables.sort((left, right) =>
@@ -2433,6 +2447,45 @@ export class IntegralWorkspaceService {
         "ja"
       )
     );
+  }
+
+  private async readGlobalStockPythonCallableSummaries(
+    globalScriptRootPath: string
+  ): Promise<PythonCallableSummary[]> {
+    const rootStats = await fs.stat(globalScriptRootPath).catch(() => null);
+
+    if (!rootStats?.isDirectory()) {
+      return [];
+    }
+
+    const globalScriptRelativePaths = await collectWorkspacePythonRelativePaths(globalScriptRootPath);
+    const stockCallables = await Promise.all(
+      globalScriptRelativePaths.map(async (globalRelativePath) => {
+        const absolutePath = path.join(globalScriptRootPath, ...globalRelativePath.split("/"));
+        const content = await fs.readFile(absolutePath, "utf8").catch(() => null);
+
+        if (content === null) {
+          return [];
+        }
+
+        const targetScriptPath = normalizeRelativePath(path.posix.join("scripts", globalRelativePath));
+
+        return parsePythonCallableSource(
+          targetScriptPath,
+          content,
+          "workspace",
+          undefined,
+          {
+            globalRelativePath,
+            imported: await pathExists(this.resolveWorkspacePath(targetScriptPath)),
+            sourceStockPath: shortenPathWithTokens(absolutePath),
+            targetScriptPath
+          }
+        );
+      })
+    );
+
+    return stockCallables.flat();
   }
 
   private async readPythonCallableDefinitionByBlockType(
@@ -3586,8 +3639,11 @@ function buildPythonCallableBlockType(
     outputSlots: callable.outputSlots,
     ...(callable.paramsSchema ? { paramsSchema: callable.paramsSchema } : {}),
     ...(callable.packageImport ? { pythonPackage: callable.packageImport } : {}),
+    ...(callable.stockImport ? { pythonStock: callable.stockImport } : {}),
     pluginDescription:
-      callable.source === "external"
+      callable.stockImport
+        ? "global script stock から workspace へ import して使う汎用 Python 解析 plugin"
+        : callable.source === "external"
         ? "global / external の .py を走査する汎用 Python 解析 plugin"
         : "workspace の .py を走査する汎用 Python 解析 plugin",
     pluginDisplayName: "General Analysis",
@@ -3742,7 +3798,8 @@ function parsePythonCallableSource(
   scriptPath: string,
   content: string,
   source: "external" | "workspace",
-  packageImport?: PythonCallableSummary["packageImport"]
+  packageImport?: PythonCallableSummary["packageImport"],
+  stockImport?: PythonCallableSummary["stockImport"]
 ): PythonCallableSummary[] {
   const summaries: PythonCallableSummary[] = [];
   const normalizedScriptPath =
@@ -3782,6 +3839,7 @@ function parsePythonCallableSource(
       outputSlots,
       ...(paramsSchema ? { paramsSchema } : {}),
       ...(packageImport ? { packageImport } : {}),
+      ...(stockImport ? { stockImport } : {}),
       scriptPath: normalizedScriptPath,
       source
     });
