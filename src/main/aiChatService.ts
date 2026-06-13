@@ -98,6 +98,7 @@ interface ModelCatalog {
   models: AiChatModelOption[];
   refreshedAt: string;
   source: "fallback" | "live";
+  workspaceRootPath: string | null;
 }
 
 type GatewayAuthSource =
@@ -146,6 +147,9 @@ interface AiChatExecutionOptions {
 }
 
 const AI_GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
+const ANTHROPIC_API_VERSION = "2023-06-01";
+const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models";
+const OPENAI_MODELS_URL = "https://api.openai.com/v1/models";
 const IMAGE_ATTACHMENT_EXTENSIONS = new Set([".bmp", ".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"]);
 const MAX_PERSISTED_CHAT_SESSIONS = 50;
 const MAX_IMAGE_ATTACHMENT_FILE_BYTES = 8_000_000;
@@ -161,21 +165,45 @@ const TOOL_LOOP_PROMPTLESS_CONTINUATION_MAX_STEPS = 50;
 const WORKSPACE_ENV_FILENAMES = [".env.local", ".env"] as const;
 const FALLBACK_MODELS: AiChatModelOption[] = [
   {
-    contextWindow: 400_000,
+    contextWindow: 1_000_000,
+    id: "openai/gpt-5.5",
+    label: "GPT-5.5",
+    provider: "openai"
+  },
+  {
+    contextWindow: 1_000_000,
     id: "openai/gpt-5.4",
     label: "GPT-5.4",
     provider: "openai"
   },
   {
+    contextWindow: 400_000,
+    id: "openai/gpt-5.4-mini",
+    label: "GPT-5.4 mini",
+    provider: "openai"
+  },
+  {
     contextWindow: 1_000_000,
-    id: "anthropic/claude-opus-4.7",
-    label: "Claude Opus 4.7",
+    id: "anthropic/claude-fable-5",
+    label: "Claude Fable 5",
     provider: "anthropic"
   },
   {
     contextWindow: 1_000_000,
-    id: "anthropic/claude-sonnet-4.6",
+    id: "anthropic/claude-opus-4-8",
+    label: "Claude Opus 4.8",
+    provider: "anthropic"
+  },
+  {
+    contextWindow: 1_000_000,
+    id: "anthropic/claude-sonnet-4-6",
     label: "Claude Sonnet 4.6",
+    provider: "anthropic"
+  },
+  {
+    contextWindow: 200_000,
+    id: "anthropic/claude-haiku-4-5",
+    label: "Claude Haiku 4.5",
     provider: "anthropic"
   },
   {
@@ -203,9 +231,13 @@ const MODEL_EXCLUSION_TOKENS = [
 ];
 const PREFERRED_MODEL_IDS = new Map(
   [
+    "openai/gpt-5.5",
     "openai/gpt-5.4",
-    "anthropic/claude-opus-4.7",
-    "anthropic/claude-sonnet-4.6",
+    "openai/gpt-5.4-mini",
+    "anthropic/claude-fable-5",
+    "anthropic/claude-opus-4-8",
+    "anthropic/claude-sonnet-4-6",
+    "anthropic/claude-haiku-4-5",
     "google/gemini-3-flash"
   ].map(
     (modelId, index) => [modelId, index] as const
@@ -226,9 +258,9 @@ export class AiChatService {
 
   async getStatus(): Promise<AiChatStatus> {
     const workspaceRootPath = this.workspaceService.currentRootPath ?? null;
-    const [catalog, settings, availableSkills] = await Promise.all([
-      this.getModelCatalog(false),
-      this.readPersistedSettings(),
+    const settings = await this.readPersistedSettings();
+    const [catalog, availableSkills] = await Promise.all([
+      this.getModelCatalog(false, workspaceRootPath),
       listWorkspaceAiSkills(workspaceRootPath)
     ]);
     const selectedModelId = selectValidModelId(settings.selectedModelId ?? null, catalog.models);
@@ -260,7 +292,7 @@ export class AiChatService {
       modelCatalogSource: catalog.source,
       notes: [
         "Activity Bar から FlexLayout tab を開く UI は接続済みです。",
-        "AI Gateway のモデル一覧は live fetch を試み、失敗時は fallback を使います。",
+        "OpenAI / Anthropic / AI Gateway のモデル一覧は live fetch を試み、失敗時は fallback を使います。",
         "MCP client registry はまだ未実装です。現時点では add / enable する UI はありません。",
         describeGatewayAuthSource(gatewayAuth.source),
         ...runtimeSelection.notes,
@@ -308,7 +340,7 @@ export class AiChatService {
   }
 
   async refreshModels(): Promise<AiChatStatus> {
-    await this.getModelCatalog(true);
+    await this.getModelCatalog(true, this.workspaceService.currentRootPath ?? null);
     return this.getStatus();
   }
 
@@ -1111,47 +1143,45 @@ export class AiChatService {
     };
   }
 
-  private async getModelCatalog(forceRefresh: boolean): Promise<ModelCatalog> {
-    if (!forceRefresh && this.modelCatalogCache) {
+  private async getModelCatalog(
+    forceRefresh: boolean,
+    workspaceRootPath: string | null
+  ): Promise<ModelCatalog> {
+    if (
+      !forceRefresh &&
+      this.modelCatalogCache &&
+      this.modelCatalogCache.workspaceRootPath === workspaceRootPath
+    ) {
       return this.modelCatalogCache;
     }
 
-    try {
-      const response = await fetch(AI_GATEWAY_MODELS_URL);
+    const [gatewayModels, directProviderModels] = await Promise.all([
+      fetchGatewayModels(),
+      fetchDirectProviderModels(workspaceRootPath)
+    ]);
+    const liveModels = [...directProviderModels, ...gatewayModels];
 
-      if (!response.ok) {
-        throw new Error(`AI Gateway model endpoint failed: ${response.status}`);
-      }
-
-      const payload = (await response.json()) as {
-        data?: unknown;
-      };
-      const liveModels = Array.isArray(payload.data)
-        ? payload.data.map(normalizeGatewayModel).filter(isDefined)
-        : [];
-
-      if (liveModels.length === 0) {
-        throw new Error("AI Gateway model endpoint returned no usable chat models.");
-      }
-
-      const models = deduplicateModels([...FALLBACK_MODELS, ...liveModels]);
+    if (liveModels.length > 0) {
+      const models = deduplicateModels([...liveModels, ...FALLBACK_MODELS]);
 
       this.modelCatalogCache = {
         models,
         refreshedAt: new Date().toISOString(),
-        source: "live"
+        source: "live",
+        workspaceRootPath
       };
       return this.modelCatalogCache;
-    } catch {
-      const fallbackCatalog: ModelCatalog = {
-        models: FALLBACK_MODELS,
-        refreshedAt: new Date().toISOString(),
-        source: "fallback"
-      };
-
-      this.modelCatalogCache = fallbackCatalog;
-      return fallbackCatalog;
     }
+
+    const fallbackCatalog: ModelCatalog = {
+      models: FALLBACK_MODELS,
+      refreshedAt: new Date().toISOString(),
+      source: "fallback",
+      workspaceRootPath
+    };
+
+    this.modelCatalogCache = fallbackCatalog;
+    return fallbackCatalog;
   }
 
   private async readPersistedSettings(): Promise<PersistedAiChatSettings> {
@@ -3638,6 +3668,132 @@ function toDirectProviderModelId(modelId: string, provider: DirectProvider): str
   return directModelId;
 }
 
+async function fetchGatewayModels(): Promise<AiChatModelOption[]> {
+  try {
+    const response = await fetch(AI_GATEWAY_MODELS_URL);
+
+    if (!response.ok) {
+      return [];
+    }
+
+    const payload = (await response.json()) as {
+      data?: unknown;
+    };
+
+    return Array.isArray(payload.data)
+      ? payload.data.map(normalizeGatewayModel).filter(isDefined)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDirectProviderModels(
+  workspaceRootPath: string | null
+): Promise<AiChatModelOption[]> {
+  const [anthropicKey, openAiKey] = await Promise.all([
+    resolveWorkspaceSecretValue(workspaceRootPath, "ANTHROPIC_API_KEY"),
+    resolveWorkspaceSecretValue(workspaceRootPath, "OPENAI_API_KEY")
+  ]);
+  const [anthropicModels, openAiModels] = await Promise.all([
+    anthropicKey.value.length > 0 ? fetchAnthropicModels(anthropicKey.value) : Promise.resolve([]),
+    openAiKey.value.length > 0 ? fetchOpenAiModels(openAiKey.value) : Promise.resolve([])
+  ]);
+
+  return [...anthropicModels, ...openAiModels];
+}
+
+async function fetchOpenAiModels(apiKey: string): Promise<AiChatModelOption[]> {
+  try {
+    const response = await fetch(OPENAI_MODELS_URL, {
+      headers: {
+        Authorization: `Bearer ${apiKey}`
+      }
+    });
+
+    if (!response.ok) {
+      return [];
+    }
+
+    const payload = (await response.json()) as {
+      data?: unknown;
+    };
+
+    return Array.isArray(payload.data)
+      ? payload.data.map(normalizeOpenAiModel).filter(isDefined)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function fetchAnthropicModels(apiKey: string): Promise<AiChatModelOption[]> {
+  try {
+    const response = await fetch(ANTHROPIC_MODELS_URL, {
+      headers: {
+        "anthropic-version": ANTHROPIC_API_VERSION,
+        "x-api-key": apiKey
+      }
+    });
+
+    if (!response.ok) {
+      return [];
+    }
+
+    const payload = (await response.json()) as {
+      data?: unknown;
+    };
+
+    return Array.isArray(payload.data)
+      ? payload.data.map(normalizeAnthropicModel).filter(isDefined)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function normalizeOpenAiModel(value: unknown): AiChatModelOption | null {
+  if (!isRecord(value) || typeof value.id !== "string") {
+    return null;
+  }
+
+  const rawId = value.id.trim();
+
+  if (rawId.length === 0 || !isLikelyChatModel(rawId, null)) {
+    return null;
+  }
+
+  return {
+    contextWindow: null,
+    id: `openai/${rawId}`,
+    label: createModelLabel(rawId),
+    provider: "openai"
+  };
+}
+
+function normalizeAnthropicModel(value: unknown): AiChatModelOption | null {
+  if (!isRecord(value) || typeof value.id !== "string") {
+    return null;
+  }
+
+  const rawId = value.id.trim();
+
+  if (rawId.length === 0 || !isLikelyChatModel(rawId, null)) {
+    return null;
+  }
+
+  return {
+    contextWindow:
+      typeof value.max_input_tokens === "number" ? value.max_input_tokens : null,
+    id: `anthropic/${rawId}`,
+    label:
+      typeof value.display_name === "string" && value.display_name.trim().length > 0
+        ? value.display_name.trim()
+        : createModelLabel(rawId),
+    provider: "anthropic"
+  };
+}
+
 function normalizeGatewayModel(value: unknown): AiChatModelOption | null {
   if (!isRecord(value) || typeof value.id !== "string") {
     return null;
@@ -3652,7 +3808,10 @@ function normalizeGatewayModel(value: unknown): AiChatModelOption | null {
   return {
     contextWindow: typeof value.context_window === "number" ? value.context_window : null,
     id,
-    label: typeof value.name === "string" && value.name.trim().length > 0 ? value.name.trim() : id,
+    label:
+      typeof value.name === "string" && value.name.trim().length > 0
+        ? value.name.trim()
+        : createModelLabel(id),
     provider: id.includes("/") ? id.split("/", 1)[0] ?? null : null
   };
 }
@@ -3661,8 +3820,13 @@ function deduplicateModels(models: AiChatModelOption[]): AiChatModelOption[] {
   const seen = new Map<string, AiChatModelOption>();
 
   for (const model of models) {
-    if (!seen.has(model.id)) {
-      seen.set(model.id, model);
+    const normalizedId = normalizeCatalogModelId(model.id);
+
+    if (!seen.has(normalizedId)) {
+      seen.set(normalizedId, {
+        ...model,
+        id: normalizedId
+      });
     }
   }
 
@@ -3687,12 +3851,45 @@ function isLikelyChatModel(id: string, type: string | null): boolean {
   );
 }
 
+function createModelLabel(id: string): string {
+  const displayId = id.includes("/") ? id.slice(id.indexOf("/") + 1) : id;
+
+  return displayId
+    .split(/[-_]+/u)
+    .filter((part) => part.length > 0)
+    .map((part) => {
+      if (/^(gpt|api|tts)$/iu.test(part)) {
+        return part.toUpperCase();
+      }
+
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join(" ");
+}
+
+function normalizeCatalogModelId(modelId: string): string {
+  const trimmed = modelId.trim();
+  const provider = getModelProvider(trimmed);
+
+  if (provider === "anthropic") {
+    const slashIndex = trimmed.indexOf("/");
+    const prefix = slashIndex >= 0 ? trimmed.slice(0, slashIndex + 1) : "";
+    const directId = slashIndex >= 0 ? trimmed.slice(slashIndex + 1) : trimmed;
+
+    return `${prefix}${directId.replace(/(?<=\d)\.(?=\d)/gu, "-")}`;
+  }
+
+  return trimmed;
+}
+
 function selectValidModelId(
   candidate: string | null,
   availableModels: readonly AiChatModelOption[]
 ): string | null {
-  if (candidate && availableModels.some((model) => model.id === candidate)) {
-    return candidate;
+  const normalizedCandidate = candidate ? normalizeCatalogModelId(candidate) : null;
+
+  if (normalizedCandidate && availableModels.some((model) => model.id === normalizedCandidate)) {
+    return normalizedCandidate;
   }
 
   return availableModels[0]?.id ?? null;
