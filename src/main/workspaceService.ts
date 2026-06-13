@@ -188,10 +188,10 @@ export class WorkspaceService {
   async initialize(): Promise<void> {
     const persistedRootPath = await this.readPersistedRootPath();
 
-    if (persistedRootPath) {
-      this.rootPath = persistedRootPath;
-    } else {
+    if (this.initialRootPath) {
       this.rootPath = this.initialRootPath;
+    } else {
+      this.rootPath = persistedRootPath;
     }
 
     if (this.rootPath) {

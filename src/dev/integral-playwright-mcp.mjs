@@ -32,6 +32,8 @@ const DEFAULT_ARTIFACT_DIR = localDevRuntime.playwrightArtifactDir;
 const DEFAULT_USER_DATA_DIR = localDevRuntime.playwrightUserDataDir;
 const MAX_LOG_CHARS = 20000;
 const DEFAULT_TIMEOUT_MS = 30000;
+const POLL_INTERVAL_MS = 250;
+const CLOSE_TIMEOUT_MS = 5000;
 
 let electronApp = null;
 let currentPage = null;
@@ -106,6 +108,14 @@ async function waitUntil(label, timeoutMs, probe) {
 
   const suffix = lastError instanceof Error ? ` Last error: ${lastError.message}` : "";
   throw new Error(`${label} timed out after ${timeoutMs}ms.${suffix}`);
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function ignoreAfterTimeout(promise, timeoutMs) {
+  await Promise.race([promise.catch(() => undefined), delay(timeoutMs)]);
 }
 
 function spawnBuffered(command, args, options = {}) {
@@ -260,6 +270,50 @@ async function isMainBuildStale() {
   return sourceMtimeMs > mainEntryStats.mtimeMs;
 }
 
+async function getElectronDiagnostics() {
+  if (!electronApp) {
+    return null;
+  }
+
+  return electronApp
+    .evaluate(({ app, BrowserWindow }) => ({
+      appReady: app.isReady(),
+      windows: BrowserWindow.getAllWindows().map((window) => ({
+        destroyed: window.isDestroyed(),
+        loading: window.webContents.isLoading(),
+        title: window.getTitle(),
+        url: window.webContents.getURL(),
+        visible: window.isVisible()
+      }))
+    }))
+    .catch((error) => ({
+      error: error instanceof Error ? error.message : String(error)
+    }));
+}
+
+async function waitForOpenWindow(timeoutMs) {
+  const startedAt = Date.now();
+  let lastDiagnostics = null;
+
+  while (Date.now() - startedAt < timeoutMs) {
+    const openWindow = electronApp?.windows().find((windowPage) => !windowPage.isClosed());
+
+    if (openWindow) {
+      return openWindow;
+    }
+
+    lastDiagnostics = await getElectronDiagnostics();
+
+    if (lastDiagnostics?.error) {
+      throw new Error(`Electron closed before opening a window. Diagnostics: ${clipJson(lastDiagnostics, 4000)}`);
+    }
+
+    await delay(POLL_INTERVAL_MS);
+  }
+
+  throw new Error(`Timed out waiting for Electron window. Diagnostics: ${clipJson(lastDiagnostics, 4000)}`);
+}
+
 async function getPage(timeoutMs = DEFAULT_TIMEOUT_MS) {
   if (!electronApp) {
     throw new Error("IntegralNotes is not launched. Call integral_launch first.");
@@ -270,9 +324,19 @@ async function getPage(timeoutMs = DEFAULT_TIMEOUT_MS) {
   }
 
   const openWindow = electronApp.windows().find((windowPage) => !windowPage.isClosed());
-  currentPage = openWindow ?? (await electronApp.firstWindow({ timeout: timeoutMs }));
+  currentPage = openWindow ?? (await waitForOpenWindow(timeoutMs));
   currentPage.setDefaultTimeout(timeoutMs);
 
+  return currentPage;
+}
+
+function getExistingPage() {
+  if (currentPage && !currentPage.isClosed()) {
+    return currentPage;
+  }
+
+  const openWindow = electronApp?.windows().find((windowPage) => !windowPage.isClosed()) ?? null;
+  currentPage = openWindow;
   return currentPage;
 }
 
@@ -301,10 +365,18 @@ async function launchIntegralNotes(args) {
 
   electronApp = await playwrightElectron.launch({
     executablePath: String(electronPath),
-    args: [MAIN_ENTRY],
+    args: [
+      "--no-sandbox",
+      "--disable-gpu",
+      "--disable-gpu-compositing",
+      "--disable-gpu-sandbox",
+      "--in-process-gpu",
+      MAIN_ENTRY
+    ],
     env: {
       ...process.env,
       VITE_DEV_SERVER_URL: DEV_SERVER_URL,
+      INTEGRALNOTES_DISABLE_HARDWARE_ACCELERATION: "1",
       INTEGRALNOTES_USER_DATA_DIR: userDataPath,
       ...(resolvedWorkspacePath ? { INTEGRALNOTES_DEFAULT_WORKSPACE: resolvedWorkspacePath } : {})
     },
@@ -315,18 +387,28 @@ async function launchIntegralNotes(args) {
     currentPage = null;
   });
 
-  const page = await getPage(timeoutMs);
-  await page.waitForLoadState("domcontentloaded", { timeout: timeoutMs }).catch(() => undefined);
+  try {
+    const page = await getPage(timeoutMs);
+    await page.waitForLoadState("domcontentloaded", { timeout: timeoutMs }).catch(() => undefined);
 
-  return {
-    reusedApp: false,
-    rendererStatus,
-    mainStatus,
-    title: await page.title(),
-    url: page.url(),
-    workspacePath: resolvedWorkspacePath ?? null,
-    userDataPath
-  };
+    return {
+      reusedApp: false,
+      rendererStatus,
+      mainStatus,
+      title: await page.title(),
+      url: page.url(),
+      workspacePath: resolvedWorkspacePath ?? null,
+      userDataPath
+    };
+  } catch (error) {
+    const diagnostics = await getElectronDiagnostics();
+    await closeIntegralNotes({ force: true, closeRenderer: false });
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}${
+        diagnostics ? `\nLaunch diagnostics: ${clipJson(diagnostics, 4000)}` : ""
+      }`
+    );
+  }
 }
 
 async function closeIntegralNotes(args = {}) {
@@ -336,9 +418,9 @@ async function closeIntegralNotes(args = {}) {
     currentPage = null;
 
     if (args.force !== false) {
-      await appToClose.evaluate(({ app }) => app.exit(0)).catch(() => undefined);
+      await ignoreAfterTimeout(appToClose.evaluate(({ app }) => app.exit(0)), CLOSE_TIMEOUT_MS);
     } else {
-      await appToClose.close().catch(() => undefined);
+      await ignoreAfterTimeout(appToClose.close(), CLOSE_TIMEOUT_MS);
     }
   }
 
@@ -451,13 +533,15 @@ server.tool(
   async (args) => {
     try {
       const launched = Boolean(electronApp);
-      const page = launched ? await getPage() : null;
+      const page = launched ? getExistingPage() : null;
+      const diagnostics = launched ? await getElectronDiagnostics() : null;
 
       return toolText({
         launched,
-        title: page ? await page.title() : null,
+        title: page ? await page.title().catch(() => null) : null,
         url: page ? page.url() : null,
-        windows: electronApp ? electronApp.windows().length : 0,
+        windows: electronApp ? electronApp.windows().filter((windowPage) => !windowPage.isClosed()).length : 0,
+        diagnostics,
         rendererOwned: Boolean(rendererProcess && rendererProcess.exitCode === null),
         logs: args.includeLogs ? childLog : undefined
       });

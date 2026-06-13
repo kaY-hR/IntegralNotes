@@ -109,6 +109,10 @@ const WORKSPACE_SELECTION_CLIPBOARD_FORMAT = "application/x-integralnotes-worksp
 
 initializeNetworkProxyFromEnvironment();
 
+if (process.env.INTEGRALNOTES_DISABLE_HARDWARE_ACCELERATION === "1") {
+  app.disableHardwareAcceleration();
+}
+
 function toErrorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
