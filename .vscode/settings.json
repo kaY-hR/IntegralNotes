@@ -16,9 +16,11 @@
     "**/*.asar": true
   },
   "python.analysis.extraPaths": [
-    "./scripts"
+    "./scripts",
+    "./.integral-sdk/python"
   ],
   "python.autoComplete.extraPaths": [
-    "./scripts"
+    "./scripts",
+    "./.integral-sdk/python"
   ]
 }
