@@ -133,6 +133,11 @@ export interface AiAgentWorkspaceToolPolicy {
   readScope?: InlineActionReadScope;
 }
 
+export interface AiAgentWorkspaceMutationEvent {
+  relativePath: string;
+  source: "writeWorkspaceFile";
+}
+
 interface AiAgentReadAccess {
   canRead: (relativePath: string) => boolean;
   description: string;
@@ -177,7 +182,8 @@ export class AiAgentService {
     private readonly workspaceService: WorkspaceService,
     private readonly workspaceVisualRenderService: WorkspaceVisualRenderService,
     private readonly getIntegralWorkspaceService?: () => IntegralWorkspaceService | null,
-    private readonly hostCommandExecutor?: AiHostCommandExecutor
+    private readonly hostCommandExecutor?: AiHostCommandExecutor,
+    private readonly onWorkspaceMutation?: (event: AiAgentWorkspaceMutationEvent) => Promise<void>
   ) {}
 
   async submit({
@@ -524,7 +530,8 @@ export class AiAgentService {
       this.hostCommandExecutor,
       hostCommand,
       effectivePolicy,
-      readAccess
+      readAccess,
+      this.onWorkspaceMutation
     );
 
     return {
@@ -1128,7 +1135,8 @@ function createPersistentWorkspaceTools(
   readAccess: AiAgentReadAccess = {
     canRead: () => true,
     description: "entire workspace"
-  }
+  },
+  onWorkspaceMutation?: (event: AiAgentWorkspaceMutationEvent) => Promise<void>
 ): ToolSet {
   const tools: ToolSet = {
     resolveManagedDataByPath: tool({
@@ -1300,23 +1308,45 @@ function createPersistentWorkspaceTools(
           }
         }
 
+        let workspaceSyncError: string | undefined;
+
         if (path.extname(relativePath).toLowerCase() === ".md" && existed) {
           const note = await workspaceService.saveNote(relativePath, content);
+
+          try {
+            await onWorkspaceMutation?.({
+              relativePath: note.relativePath,
+              source: "writeWorkspaceFile"
+            });
+          } catch (error) {
+            workspaceSyncError = toStreamErrorMessage(error);
+          }
 
           return {
             created: false,
             path: note.relativePath,
-            saved: true
+            saved: true,
+            ...(workspaceSyncError ? { workspaceSyncError } : {})
           };
         }
 
         await fs.mkdir(path.dirname(absolutePath), { recursive: true });
         await fs.writeFile(absolutePath, content, "utf8");
 
+        try {
+          await onWorkspaceMutation?.({
+            relativePath,
+            source: "writeWorkspaceFile"
+          });
+        } catch (error) {
+          workspaceSyncError = toStreamErrorMessage(error);
+        }
+
         return {
           created: !existed,
           path: relativePath,
-          saved: true
+          saved: true,
+          ...(workspaceSyncError ? { workspaceSyncError } : {})
         };
       }
     });

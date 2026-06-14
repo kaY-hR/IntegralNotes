@@ -72,7 +72,7 @@ import {
   resolveInstalledPluginRootPath
 } from "./pluginRegistry";
 import { AppSettingsService } from "./appSettingsService";
-import { AiAgentService } from "./aiAgentService";
+import { AiAgentService, type AiAgentWorkspaceMutationEvent } from "./aiAgentService";
 import { AiChatService } from "./aiChatService";
 import { AiHostCommandService } from "./aiHostCommandService";
 import { ExtensionManagementService } from "./extensionManagementService";
@@ -213,6 +213,23 @@ function createAiChatStreamOptions(event: IpcMainInvokeEvent): {
       sendToWebContents(event.sender, "ai-chat:streamEvent", streamEvent);
     }
   };
+}
+
+async function syncWorkspaceAfterAiMutation(event: AiAgentWorkspaceMutationEvent): Promise<void> {
+  const snapshot = await workspaceService.syncWorkspace();
+  await getIntegralWorkspaceService().synchronizeManagedDataMetadata();
+  await getRelationGraphService().synchronize();
+  mainWindow?.setTitle(formatWindowTitle(snapshot));
+
+  if (!mainWindow) {
+    return;
+  }
+
+  sendToWebContents(mainWindow.webContents, "ai-chat:hostCommandWorkspaceSynced", {
+    id: `${event.source}:${event.relativePath}:${Date.now()}`,
+    message: `${event.relativePath} をAI tool保存後に更新しました。`,
+    snapshot
+  });
 }
 
 function copyLegacyUserDataEntry(sourcePath: string, destinationPath: string): void {
@@ -571,7 +588,8 @@ const aiAgentService = new AiAgentService(
   workspaceService,
   workspaceVisualRenderService,
   () => integralWorkspaceService,
-  aiHostCommandService
+  aiHostCommandService,
+  (event) => syncWorkspaceAfterAiMutation(event)
 );
 const aiChatService = new AiChatService(
   aiAgentService,

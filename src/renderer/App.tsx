@@ -1448,15 +1448,21 @@ export function App(): JSX.Element {
 
   useEffect(() => {
     return window.integralNotes.onAiHostCommandWorkspaceSynced((event) => {
-      if (event.snapshot) {
-        applyWorkspaceSnapshot(event.snapshot, {
-          statusMessage: event.message
-        });
-        void Promise.all([refreshManagedDataTrackingIssues(), refreshAssetCatalog()]);
-        return;
-      }
+      void (async () => {
+        if (!event.snapshot) {
+          setStatusMessage(event.message);
+          return;
+        }
 
-      setStatusMessage(event.message);
+        applyWorkspaceSnapshot(event.snapshot);
+        const refreshedCount = await refreshCleanOpenMarkdownTabs();
+        await Promise.all([refreshManagedDataTrackingIssues(), refreshAssetCatalog()]);
+        setStatusMessage(
+          refreshedCount > 0
+            ? `${event.message} 開いているMarkdown ${refreshedCount} 件を再読込しました。`
+            : event.message
+        );
+      })();
     });
   });
 
@@ -2577,6 +2583,67 @@ export function App(): JSX.Element {
 
       return hasChanged ? nextTabs : currentTabs;
     });
+  };
+
+  const refreshCleanOpenMarkdownTabs = async (): Promise<number> => {
+    const candidates = Object.values(openTabsRef.current).filter(
+      (tab): tab is OpenMarkdownTab => isMarkdownTab(tab) && !isDirty(tab)
+    );
+    let refreshedCount = 0;
+
+    for (const tab of candidates) {
+      try {
+        const document = await window.integralNotes.readWorkspaceFile(tab.relativePath);
+
+        if (document.kind !== "markdown") {
+          continue;
+        }
+
+        const nextContent = document.content ?? "";
+        let didRefresh = false;
+
+        setOpenTabs((currentTabs) => {
+          const currentTab = currentTabs[tab.relativePath];
+
+          if (!isMarkdownTab(currentTab) || isDirty(currentTab)) {
+            return currentTabs;
+          }
+
+          if (
+            currentTab.content === nextContent &&
+            currentTab.savedContent === nextContent &&
+            currentTab.modifiedAt === document.modifiedAt &&
+            currentTab.name === document.name
+          ) {
+            return currentTabs;
+          }
+
+          const nextTab: OpenMarkdownTab = {
+            ...currentTab,
+            content: nextContent,
+            isSaving: false,
+            modifiedAt: document.modifiedAt,
+            name: document.name,
+            savedContent: nextContent
+          };
+          didRefresh = true;
+          syncTabLabel(tab.relativePath, nextTab.name, false);
+
+          return {
+            ...currentTabs,
+            [tab.relativePath]: nextTab
+          };
+        });
+
+        if (didRefresh) {
+          refreshedCount += 1;
+        }
+      } catch (error) {
+        console.warn("[Workspace] failed to refresh open markdown tab", tab.relativePath, error);
+      }
+    }
+
+    return refreshedCount;
   };
 
   const saveNote = async (relativePath: string, contentOverride?: string): Promise<void> => {
