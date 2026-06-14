@@ -55,7 +55,7 @@ scripts\register-codex-playwright-mcp.bat
 }
 ```
 
-`devPort` は Vite renderer port として使う。これにより別 worktree の `npm run dev` / MCP が `5173` を reuse して混ざる事故を避ける。
+`devPort` は Vite renderer port として使う。これにより別 worktree の `npm run dev` / MCP が `5243` などの固定portを reuse して混ざる事故を避ける。
 
 任意の名前で登録する場合:
 
