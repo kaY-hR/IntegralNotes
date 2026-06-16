@@ -75,6 +75,7 @@ import {
 import { AIChatSettingsDialog } from "./AIChatSettingsDialog";
 import { AppSettingsDialog } from "./AppSettingsDialog";
 import { InlineActionSettingsDialog } from "./InlineActionSettingsDialog";
+import { ThirdPartyNoticesDialog } from "./ThirdPartyNoticesDialog";
 
 type ReadonlyWorkspaceFileKind = Exclude<WorkspaceFileViewKind, "markdown">;
 type MarkdownEditorMode = "wysiwyg" | "text";
@@ -105,7 +106,7 @@ interface TreeContextMenuState {
   y: number;
 }
 
-type AppMenuId = "file" | "settings" | "tools";
+type AppMenuId = "file" | "help" | "settings" | "tools";
 
 interface AppMenuCommand {
   disabled?: boolean;
@@ -1165,6 +1166,7 @@ export function App(): JSX.Element {
   const [appSettingsDialogOpen, setAppSettingsDialogOpen] = useState(false);
   const [aiSettingsDialogOpen, setAiSettingsDialogOpen] = useState(false);
   const [inlineActionSettingsDialogOpen, setInlineActionSettingsDialogOpen] = useState(false);
+  const [thirdPartyNoticesDialogOpen, setThirdPartyNoticesDialogOpen] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
   const [appSettingsPending, setAppSettingsPending] = useState(false);
   const [hostCommandDialog, setHostCommandDialog] = useState<HostCommandDialogState | null>(null);
@@ -1195,6 +1197,7 @@ export function App(): JSX.Element {
     appSettingsDialogOpen ||
     aiSettingsDialogOpen ||
     inlineActionSettingsDialogOpen ||
+    thirdPartyNoticesDialogOpen ||
     hostCommandDialog !== null;
 
   useEffect(() => {
@@ -1949,6 +1952,10 @@ export function App(): JSX.Element {
 
   const openInlineActionSettingsDialog = (): void => {
     setInlineActionSettingsDialogOpen(true);
+  };
+
+  const openThirdPartyNoticesDialog = (): void => {
+    setThirdPartyNoticesDialogOpen(true);
   };
 
   const saveAppSettings = async (request: SaveAppSettingsRequest): Promise<void> => {
@@ -4348,6 +4355,20 @@ export function App(): JSX.Element {
           ]
         }
       ]
+    },
+    {
+      id: "help",
+      label: "ヘルプ",
+      sections: [
+        {
+          commands: [
+            {
+              label: "ライセンス表示",
+              onSelect: openThirdPartyNoticesDialog
+            }
+          ]
+        }
+      ]
     }
   ];
 
@@ -4905,6 +4926,14 @@ export function App(): JSX.Element {
             setInlineActionSettingsDialogOpen(false);
           }}
           onError={setStatusMessage}
+        />
+      ) : null}
+
+      {thirdPartyNoticesDialogOpen ? (
+        <ThirdPartyNoticesDialog
+          onClose={() => {
+            setThirdPartyNoticesDialogOpen(false);
+          }}
         />
       ) : null}
 

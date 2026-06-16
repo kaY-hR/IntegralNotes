@@ -827,7 +827,7 @@ textarea:focus-visible {
 
 .tree-row__main {
   display: grid;
-  grid-template-columns: 12px 12px minmax(0, 1fr);
+  grid-template-columns: 12px 16px minmax(0, 1fr);
   align-items: center;
   gap: 6px;
   flex: 1;
@@ -858,46 +858,35 @@ textarea:focus-visible {
 }
 
 .tree-row__icon {
-  position: relative;
   display: inline-flex;
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   align-items: center;
   justify-content: center;
+  color: var(--text-3);
 }
 
-.tree-row__icon::before,
-.tree-row__icon::after {
-  content: "";
-  position: absolute;
+.tree-row__icon svg {
+  display: block;
+  flex: 0 0 auto;
 }
 
-.tree-row__icon--directory::before {
-  left: 0;
-  top: 3px;
-  width: 12px;
-  height: 8px;
-  border-radius: 2px;
-  background: #d7ba7d;
+.tree-row__icon--directory {
+  color: #c79533;
 }
 
-.tree-row__icon--directory::after {
-  left: 1px;
-  top: 1px;
-  width: 5px;
-  height: 3px;
-  border-radius: 2px 2px 0 0;
-  background: #d7ba7d;
+.tree-row__icon--file {
+  color: #5f87b1;
 }
 
-.tree-row__icon--file::before {
-  left: 2px;
-  top: 1px;
-  width: 8px;
-  height: 10px;
-  border: 1px solid #5f87b1;
-  border-radius: 1px;
-  background: rgba(95, 135, 177, 0.08);
+.tree-row.is-selected .tree-row__icon--directory,
+.tree-row.is-editing .tree-row__icon--directory {
+  color: #9e6e1c;
+}
+
+.tree-row.is-selected .tree-row__icon--file,
+.tree-row.is-editing .tree-row__icon--file {
+  color: #356da6;
 }
 
 .tree-row__label {
@@ -2396,6 +2385,11 @@ textarea:focus-visible {
   max-height: min(900px, calc(100vh - 40px));
 }
 
+.dialog-card--third-party-notices {
+  width: min(980px, 100%);
+  max-height: min(860px, calc(100vh - 40px));
+}
+
 body.integral-dialog-open .milkdown .milkdown-block-handle,
 body.integral-dialog-open .milkdown .milkdown-slash-menu {
   display: none !important;
@@ -2504,6 +2498,29 @@ body.integral-dialog-open .milkdown .crepe-placeholder::before {
   gap: 14px;
   max-height: min(740px, calc(100vh - 180px));
   overflow: auto;
+}
+
+.dialog-card__body--third-party-notices {
+  display: grid;
+  gap: 12px;
+  max-height: min(720px, calc(100vh - 180px));
+  overflow: hidden;
+}
+
+.third-party-notices-dialog__content {
+  min-height: 0;
+  max-height: min(620px, calc(100vh - 220px));
+  margin: 0;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #182433;
+  font-family: "Cascadia Mono", "Consolas", "Liberation Mono", monospace;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
 }
 
 .dialog-card__header {
@@ -5967,7 +5984,8 @@ pre.ai-chat-panel__message-body--plain {
   .dialog-card--data-registration,
   .dialog-card--app-settings,
   .dialog-card--ai-chat-settings,
-  .dialog-card--inline-action-settings {
+  .dialog-card--inline-action-settings,
+  .dialog-card--third-party-notices {
     width: min(100%, 100%);
     max-height: calc(100vh - 24px);
   }
