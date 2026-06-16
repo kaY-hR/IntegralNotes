@@ -6,6 +6,7 @@ import {
   useRef,
   useState
 } from "react";
+import { FileText, Folder, FolderOpen } from "lucide-react";
 
 import type { WorkspaceEntry, WorkspaceEntryKind } from "../shared/workspace";
 
@@ -147,7 +148,7 @@ function InlineTreeRow({
     <div className="tree-row is-editing">
       <div className="tree-row__main tree-row__main--editing">
         <span className="tree-row__caret">·</span>
-        <span aria-hidden="true" className={`tree-row__icon tree-row__icon--${editingState.kind}`} />
+        <TreeEntryIcon isExpanded={false} kind={editingState.kind} />
         <TreeInlineEditor
           initialValue={editingState.initialValue}
           kind={editingState.kind}
@@ -157,6 +158,29 @@ function InlineTreeRow({
         />
       </div>
     </div>
+  );
+}
+
+interface TreeEntryIconProps {
+  isExpanded: boolean;
+  kind: WorkspaceEntryKind;
+}
+
+function TreeEntryIcon({ isExpanded, kind }: TreeEntryIconProps): JSX.Element {
+  if (kind === "directory") {
+    const Icon = isExpanded ? FolderOpen : Folder;
+
+    return (
+      <span aria-hidden="true" className="tree-row__icon tree-row__icon--directory">
+        <Icon size={15} strokeWidth={1.8} />
+      </span>
+    );
+  }
+
+  return (
+    <span aria-hidden="true" className="tree-row__icon tree-row__icon--file">
+      <FileText size={15} strokeWidth={1.8} />
+    </span>
   );
 }
 
@@ -298,7 +322,7 @@ function FileTreeNode({
         {renameState ? (
           <div className="tree-row__main tree-row__main--editing">
             <span className="tree-row__caret">{isDirectory ? (isExpanded ? "▾" : "▸") : "·"}</span>
-            <span aria-hidden="true" className={`tree-row__icon tree-row__icon--${entry.kind}`} />
+            <TreeEntryIcon isExpanded={isExpanded} kind={entry.kind} />
             <TreeInlineEditor
               initialValue={renameState.initialValue}
               kind={renameState.kind}
@@ -324,7 +348,7 @@ function FileTreeNode({
             type="button"
           >
             <span className="tree-row__caret">{isDirectory ? (isExpanded ? "▾" : "▸") : "·"}</span>
-            <span aria-hidden="true" className={`tree-row__icon tree-row__icon--${entry.kind}`} />
+            <TreeEntryIcon isExpanded={isExpanded} kind={entry.kind} />
             <span className="tree-row__label">{entry.name}</span>
           </button>
         )}
