@@ -1538,6 +1538,16 @@ export class IntegralWorkspaceService {
     } catch (error) {
       const finishedAt = new Date().toISOString();
       const message = toErrorMessage(error);
+      const executionLogMarkdownTarget = await this.writeVisiblePythonExecutionLog({
+        blockId: executionBlockId,
+        definitionTitle: definition.title,
+        errorMessage: message,
+        finishedAt,
+        startedAt,
+        status: "error",
+        stderr: message,
+        stdout: ""
+      });
 
       return {
         block: {
@@ -1548,11 +1558,14 @@ export class IntegralWorkspaceService {
           }
         },
         createdDatasets: [],
+        executionLogMarkdownTarget,
         finishedAt,
         logLines: [message],
         startedAt,
         status: "error",
-        summary: `${definition.title} の実行に失敗しました。`,
+        summary: executionLogMarkdownTarget
+          ? `${definition.title} の実行に失敗しました。ログを保存しました。`
+          : `${definition.title} の実行に失敗しました。`,
         updatedReferenceFiles: [],
         workNoteMarkdownToAppend: null
       };

@@ -34,9 +34,25 @@ import {
   validateMarkdownDocument,
   type MarkdownValidationIssue
 } from "../shared/markdownValidation";
+import {
+  applyIntegralExecutionResultToMarkdown,
+  extractMarkdownImageTargets,
+  findIntegralBlockById,
+  serializeIntegralBlockContent,
+  toIntegralCodeBlock
+} from "../shared/integralBlockMarkdown";
+import {
+  createInitialIntegralBlock,
+  normalizeIntegralParams,
+  type IntegralBlockDocument,
+  type IntegralBlockTypeDefinition
+} from "../shared/integral";
 import type { IntegralWorkspaceService } from "./integralWorkspaceService";
 import { getIntegralNotesGlobalSkillRootPaths } from "./pathTokens";
-import { listExportedPackageSkillRootPaths } from "./packageService";
+import {
+  importPackageScriptsForPythonBlock,
+  listExportedPackageSkillRootPaths
+} from "./packageService";
 import { WorkspaceVisualRenderService } from "./workspaceVisualRenderService";
 import { WorkspaceService } from "./workspaceService";
 
@@ -643,10 +659,13 @@ function buildBashToolInstructions(skillInstructions?: string): string {
     "When the user asks about files beyond the active excerpt, start with rg/find/ls/readFile instead of answering from memory.",
     "Workspace files are preloaded into the sandbox for this request. Text files include real content; binary or oversized files may appear as placeholder stubs so they remain discoverable via find/ls.",
     `Use readWorkspaceImage when you need to inspect an image file in the real workspace by path. It sends a default thumbnail capped near ${MODEL_IMAGE_THUMBNAIL_MAX_EDGE}px; pass crop in source image pixels when you need details from a region.`,
+    "Use readWorkspaceFile when you need to read a real workspace text file, especially a file generated earlier in the same tool loop.",
     `Use renderWorkspaceDocument when you need a visual rendering of a markdown/html/text workspace file, including embedded HTML charts. It sends a default screenshot thumbnail capped near ${MODEL_IMAGE_THUMBNAIL_MAX_EDGE}px; pass crop in rendered screenshot pixels when you need a region.`,
     "When markdown contains a linked or embedded .html/.htm path and visual content matters, call renderWorkspaceDocument on that HTML path rather than relying only on the markdown source.",
     "Any writes done through bash/writeFile are overlay-only preview changes. They do not persist to the real workspace yet.",
     "Use writeWorkspaceFile when you need to persist a real workspace text edit.",
+    "Use appendIntegralBlockToNote when you need to add a new itg-notes block. It uses the same block catalog defaults as the UI and imports package Python blocks when needed.",
+    "Use runAnalysisBlock when you need to execute an existing visible itg-notes block by source note path and block ID. If it returns htmlReportPaths, inspect relevant reports with renderWorkspaceDocument.",
     "Use runShellCommand only when you need a real host PowerShell command. It always asks the user for approval first, and the user may edit or reject the command.",
     "Do not tell the user that files were saved; instead describe preview changes or proposed edits."
   ];
@@ -1258,9 +1277,261 @@ function createPersistentWorkspaceTools(
         return createImageToolModelOutput(text, output);
       }
     }),
+    readWorkspaceFile: tool({
+      description:
+        "Read a UTF-8 text file from the real workspace by path. Use this instead of bash/readFile when you need files generated or updated during the current tool loop.",
+      inputSchema: z.object({
+        path: z.string().min(1)
+      }),
+      execute: async ({ path: targetPath }) => {
+        const relativePath = normalizeWorkspaceRelativePath(targetPath);
+        assertCanReadWorkspacePath(readAccess, relativePath);
+        const absolutePath = resolveWorkspaceAbsolutePath(workspaceRootPath, relativePath);
+        const fileStats = await fs.stat(absolutePath).catch(() => null);
+
+        if (!fileStats?.isFile()) {
+          throw new Error(`Workspace text file not found: ${relativePath}`);
+        }
+
+        if (fileStats.size > MAX_WORKSPACE_FILE_SIZE_BYTES) {
+          throw new Error(
+            `Workspace text file is too large to read (${fileStats.size} bytes): ${relativePath}`
+          );
+        }
+
+        return {
+          content: await fs.readFile(absolutePath, "utf8"),
+          modifiedAt: fileStats.mtime.toISOString(),
+          path: relativePath,
+          sizeBytes: fileStats.size
+        };
+      }
+    }),
   };
 
   if (workspaceToolPolicy.canEditWorkspaceFiles) {
+    tools.appendIntegralBlockToNote = tool({
+      description:
+        "Append a new IntegralNotes itg-notes block to a Markdown note using the current block catalog defaults. This is preferred over hand-writing YAML when creating a fresh trial or package Python block. Package Python blocks are imported into .packages/<packageId> when needed.",
+      inputSchema: z.object({
+        blockType: z.string().min(1),
+        inputs: z.object({}).catchall(z.union([z.string(), z.null()])).optional(),
+        insertAfterBlockId: z.string().optional(),
+        markdownHeading: z.string().optional(),
+        outputs: z.object({}).catchall(z.union([z.string(), z.null()])).optional(),
+        params: z.object({}).catchall(z.unknown()).optional(),
+        pluginId: z.string().min(1),
+        sourceNotePath: z.string().min(1)
+      }),
+      execute: async ({
+        blockType,
+        inputs,
+        insertAfterBlockId,
+        markdownHeading,
+        outputs,
+        params,
+        pluginId,
+        sourceNotePath
+      }) => {
+        const integralWorkspaceService = getIntegralWorkspaceService?.() ?? null;
+
+        if (!integralWorkspaceService) {
+          throw new Error("Integral workspace service is not ready.");
+        }
+
+        const relativePath = normalizeWorkspaceRelativePath(sourceNotePath);
+        assertCanReadWorkspacePath(readAccess, relativePath);
+
+        let importedPackageId: string | null = null;
+        let definition = await findBlockTypeDefinition(
+          integralWorkspaceService,
+          pluginId,
+          blockType
+        );
+
+        if (!definition) {
+          throw new Error(`block definition was not found: ${pluginId}/${blockType}`);
+        }
+
+        if (definition.pythonPackage && !definition.pythonPackage.imported) {
+          const imported = await importPackageScriptsForPythonBlock(workspaceRootPath, blockType, {
+            overwrite: false
+          });
+          importedPackageId = imported.packageId;
+          definition = await findBlockTypeDefinition(integralWorkspaceService, pluginId, blockType);
+
+          if (!definition) {
+            throw new Error(`block definition was not found after package import: ${pluginId}/${blockType}`);
+          }
+        }
+
+        const block = createAgentInitialIntegralBlock(definition, {
+          inputs,
+          outputs,
+          outputRoot: null,
+          params
+        });
+        const blockMarkdown = toIntegralCodeBlock(serializeIntegralBlockContent(block));
+        const note = await workspaceService.readNote(relativePath);
+        const nextContent = insertIntegralBlockMarkdown(note.content, {
+          blockMarkdown,
+          insertAfterBlockId: insertAfterBlockId?.trim() || null,
+          markdownHeading: markdownHeading?.trim() || null
+        });
+        const validation = await validateWorkspaceMarkdownWrite(
+          nextContent,
+          getIntegralWorkspaceService
+        );
+
+        if (validation) {
+          return {
+            block,
+            blockId: block.id ?? null,
+            blockMarkdown,
+            importedPackageId,
+            notePath: relativePath,
+            noteSaved: false,
+            validationIssues: validation.issues,
+            validationMessage: validation.message,
+            validationStatus: "error" as const
+          };
+        }
+
+        const savedNote = await workspaceService.saveNote(relativePath, nextContent);
+
+        return {
+          block,
+          blockId: block.id ?? null,
+          blockMarkdown,
+          importedPackageId,
+          noteModifiedAt: savedNote.modifiedAt,
+          notePath: savedNote.relativePath,
+          noteSaved: true,
+          validationStatus: "ok" as const
+        };
+      }
+    });
+
+    tools.runAnalysisBlock = tool({
+      description:
+        "Execute an existing visible IntegralNotes itg-notes analysis block from a Markdown note by sourceNotePath and blockId. The tool runs the same executeIntegralBlock pipeline used by the UI, replaces the block YAML with execution outputs, appends generated report/log embeds to the note, saves the note, and returns created datasets plus generated HTML report paths. Use renderWorkspaceDocument on returned htmlReportPaths when you need to inspect charts such as chromatograms.",
+      inputSchema: z.object({
+        blockId: z.string().min(1),
+        purpose: z.string().optional(),
+        sourceNotePath: z.string().min(1)
+      }),
+      execute: async ({ blockId, purpose, sourceNotePath }) => {
+        const relativePath = normalizeWorkspaceRelativePath(sourceNotePath);
+        let errorStage = "prepare";
+
+        try {
+          const integralWorkspaceService = getIntegralWorkspaceService?.() ?? null;
+
+          if (!integralWorkspaceService) {
+            throw new Error("Integral workspace service is not ready.");
+          }
+
+          errorStage = "read-note";
+          assertCanReadWorkspacePath(readAccess, relativePath);
+          const note = await workspaceService.readNote(relativePath);
+          const match = findIntegralBlockById(note.content, blockId);
+
+          if (!match) {
+            throw new Error(`itg-notes block was not found: ${relativePath} / ${blockId}`);
+          }
+
+          errorStage = "execute-block";
+          const result = await integralWorkspaceService.executeBlock({
+            block: match.block,
+            sourceNotePath: relativePath
+          });
+          const executionLogMarkdown = result.executionLogMarkdownTarget?.trim()
+            ? `![](${result.executionLogMarkdownTarget.trim()})`
+            : "";
+          const appendedMarkdown = [executionLogMarkdown, result.workNoteMarkdownToAppend ?? ""]
+            .filter((value) => value.trim().length > 0)
+            .join("\n\n");
+          const appendedMarkdownTargets = extractMarkdownImageTargets(appendedMarkdown);
+          const htmlReportPaths = appendedMarkdownTargets.filter(isHtmlWorkspaceTarget);
+
+          errorStage = "apply-result";
+          const nextContent = applyIntegralExecutionResultToMarkdown(note.content, match, result);
+
+          errorStage = "validate-note";
+          const validation = await validateWorkspaceMarkdownWrite(
+            nextContent,
+            getIntegralWorkspaceService
+          );
+
+          if (validation) {
+            return {
+              appendedMarkdownTargets,
+              block: result.block,
+              blockId,
+              createdDatasets: result.createdDatasets,
+              executionStatus: result.status,
+              finishedAt: result.finishedAt,
+              htmlReportPaths,
+              logLines: result.logLines,
+              notePath: relativePath,
+              noteSaved: false,
+              purpose: purpose?.trim() ?? null,
+              startedAt: result.startedAt,
+              summary: result.summary,
+              updatedReferenceFiles: result.updatedReferenceFiles,
+              validationIssues: validation.issues,
+              validationMessage: validation.message,
+              validationStatus: "error" as const
+            };
+          }
+
+          errorStage = "save-note";
+          const savedNote = await workspaceService.saveNote(relativePath, nextContent);
+
+          return {
+            appendedMarkdownTargets,
+            block: result.block,
+            blockId,
+            createdDatasets: result.createdDatasets,
+            executionStatus: result.status,
+            finishedAt: result.finishedAt,
+            htmlReportPaths,
+            logLines: result.logLines,
+            noteModifiedAt: savedNote.modifiedAt,
+            notePath: savedNote.relativePath,
+            noteSaved: true,
+            purpose: purpose?.trim() ?? null,
+            startedAt: result.startedAt,
+            summary: result.summary,
+            updatedReferenceFiles: result.updatedReferenceFiles,
+            validationStatus: "ok" as const
+          };
+        } catch (error) {
+          const errorMessage = toStreamErrorMessage(error);
+          const now = new Date().toISOString();
+
+          return {
+            appendedMarkdownTargets: [],
+            blockId,
+            createdDatasets: [],
+            errorMessage,
+            errorStage,
+            executionStatus: "error" as const,
+            finishedAt: now,
+            htmlReportPaths: [],
+            logLines: [errorMessage],
+            notePath: relativePath,
+            noteSaved: false,
+            purpose: purpose?.trim() ?? null,
+            startedAt: now,
+            summary: `Integral block execution failed at ${errorStage}.`,
+            updatedReferenceFiles: [],
+            validationStatus: "ok" as const
+          };
+        }
+      }
+    });
+
     tools.writeWorkspaceFile = tool({
       description:
         "Persist UTF-8 text changes to a real workspace file. Use this for actual saves; bash/writeFile is preview-only. Markdown files are validated before save; if validation fails, the file is not saved and the validation error is returned.",
@@ -1499,12 +1770,32 @@ function determineToolTraceStatus(
     return "error";
   }
 
+  if (
+    toolName === "appendIntegralBlockToNote" &&
+    isRecord(output) &&
+    output.validationStatus === "error"
+  ) {
+    return "error";
+  }
+
   if (toolName === "runShellCommand" && isRecord(output)) {
     if (output.status === "approved") {
       return typeof output.exitCode === "number" && output.exitCode === 0 ? "success" : "error";
     }
 
     return "error";
+  }
+
+  if (toolName === "runAnalysisBlock") {
+    if (!isRecord(output)) {
+      return "error";
+    }
+
+    if (output.validationStatus === "error") {
+      return "error";
+    }
+
+    return output.executionStatus === "success" ? "success" : "error";
   }
 
   if (toolName === "bash" && isRecord(output) && typeof output.exitCode === "number") {
@@ -1519,7 +1810,7 @@ function determineToolTraceStatus(
     return output.renderReadiness.startsWith("timeout:") ? "error" : "success";
   }
 
-  return "success";
+  return output === undefined ? "error" : "success";
 }
 
 function summarizeToolInput(toolName: string, input: unknown): string {
@@ -1538,6 +1829,31 @@ function summarizeToolInput(toolName: string, input: unknown): string {
 
   if (toolName === "bash" && isRecord(input) && typeof input.command === "string") {
     return truncateTraceText(input.command);
+  }
+
+  if (toolName === "runAnalysisBlock" && isRecord(input)) {
+    const sourceNotePath =
+      typeof input.sourceNotePath === "string" ? input.sourceNotePath : "(unknown note)";
+    const blockId = typeof input.blockId === "string" ? input.blockId : "(unknown block)";
+    const purpose =
+      typeof input.purpose === "string" && input.purpose.trim().length > 0
+        ? ` | ${truncateTraceText(input.purpose.trim())}`
+        : "";
+
+    return `${sourceNotePath} / ${blockId}${purpose}`;
+  }
+
+  if (toolName === "appendIntegralBlockToNote" && isRecord(input)) {
+    const sourceNotePath =
+      typeof input.sourceNotePath === "string" ? input.sourceNotePath : "(unknown note)";
+    const pluginId = typeof input.pluginId === "string" ? input.pluginId : "(unknown plugin)";
+    const blockType = typeof input.blockType === "string" ? input.blockType : "(unknown block)";
+    const after =
+      typeof input.insertAfterBlockId === "string" && input.insertAfterBlockId.trim().length > 0
+        ? ` after ${input.insertAfterBlockId.trim()}`
+        : "";
+
+    return `${sourceNotePath} / ${pluginId}/${blockType}${after}`;
   }
 
   if (toolName === "web_search") {
@@ -1669,8 +1985,55 @@ function summarizeToolOutput(toolName: string, output: unknown): string {
     return summarizeSkillToolOutput(output);
   }
 
+  if (toolName === "runAnalysisBlock" && !isRecord(output)) {
+    return "error | no structured result returned";
+  }
+
+  if (toolName === "runAnalysisBlock" && isRecord(output)) {
+    const status = typeof output.executionStatus === "string" ? output.executionStatus : "unknown";
+    const noteSaved = output.noteSaved === true ? "note saved" : "note not saved";
+    const summary =
+      typeof output.summary === "string" && output.summary.trim().length > 0
+        ? truncateTraceText(output.summary.trim())
+        : null;
+    const datasets = Array.isArray(output.createdDatasets)
+      ? `${output.createdDatasets.length} dataset(s)`
+      : null;
+    const htmlReports = Array.isArray(output.htmlReportPaths) && output.htmlReportPaths.length > 0
+      ? `html: ${output.htmlReportPaths
+          .filter((entry): entry is string => typeof entry === "string")
+          .slice(0, 3)
+          .join(", ")}`
+      : null;
+    const validation =
+      output.validationStatus === "error" && typeof output.validationMessage === "string"
+        ? `validation: ${truncateTraceText(output.validationMessage)}`
+        : null;
+    const errorStage =
+      typeof output.errorStage === "string" && output.errorStage.trim().length > 0
+        ? `stage: ${truncateTraceText(output.errorStage)}`
+        : null;
+    const errorMessage =
+      typeof output.errorMessage === "string" && output.errorMessage.trim().length > 0
+        ? `error: ${truncateTraceText(output.errorMessage)}`
+        : null;
+
+    return [status, noteSaved, datasets, htmlReports, summary, validation, errorStage, errorMessage]
+      .filter(isDefined)
+      .join(" | ");
+  }
+
   if (toolName === "readFile" && isRecord(output) && typeof output.content === "string") {
     return `${output.content.length} chars`;
+  }
+
+  if (toolName === "readWorkspaceFile" && isRecord(output) && typeof output.path === "string") {
+    const contentLength = typeof output.content === "string" ? output.content.length : null;
+    const sizeBytes = typeof output.sizeBytes === "number" ? `${output.sizeBytes} bytes` : null;
+
+    return [output.path, contentLength !== null ? `${contentLength} chars` : null, sizeBytes]
+      .filter(isDefined)
+      .join(" | ");
   }
 
   if (toolName === "writeFile" && isRecord(output) && typeof output.success === "boolean") {
@@ -1763,6 +2126,33 @@ function summarizeToolOutput(toolName: string, output: unknown): string {
     typeof output.markdown === "string"
   ) {
     return `${output.markdown.length} chars`;
+  }
+
+  if (
+    toolName === "appendIntegralBlockToNote" &&
+    isRecord(output) &&
+    output.validationStatus === "error" &&
+    typeof output.validationMessage === "string"
+  ) {
+    return JSON.stringify({
+      blockId: typeof output.blockId === "string" ? output.blockId : null,
+      notePath: typeof output.notePath === "string" ? output.notePath : "",
+      validationMessage: output.validationMessage,
+      validationStatus: "error"
+    });
+  }
+
+  if (
+    toolName === "appendIntegralBlockToNote" &&
+    isRecord(output) &&
+    typeof output.notePath === "string"
+  ) {
+    const blockId = typeof output.blockId === "string" ? output.blockId : null;
+    const importedPackageId =
+      typeof output.importedPackageId === "string" ? `imported package: ${output.importedPackageId}` : null;
+    const noteSaved = output.noteSaved === true ? "note saved" : "note not saved";
+
+    return [output.notePath, blockId, noteSaved, importedPackageId].filter(isDefined).join(" | ");
   }
 
   if (toolName === "readWorkspaceImage" && isRecord(output) && typeof output.path === "string") {
@@ -1992,6 +2382,100 @@ async function validateWorkspaceMarkdownWrite(
       formatMarkdownValidationIssues(validation.issues)
     ].join("\n")
   };
+}
+
+async function findBlockTypeDefinition(
+  integralWorkspaceService: IntegralWorkspaceService,
+  pluginId: string,
+  blockType: string
+): Promise<IntegralBlockTypeDefinition | null> {
+  const catalog = await integralWorkspaceService.listAssetCatalog();
+  return (
+    catalog.blockTypes.find(
+      (candidate) => candidate.pluginId === pluginId && candidate.blockType === blockType
+    ) ?? null
+  );
+}
+
+function createAgentInitialIntegralBlock(
+  definition: IntegralBlockTypeDefinition,
+  options: {
+    inputs?: Record<string, string | null>;
+    outputRoot?: string | null;
+    outputs?: Record<string, string | null>;
+    params?: Record<string, unknown>;
+  }
+): IntegralBlockDocument {
+  const block = createInitialIntegralBlock(definition, {
+    outputRoot: options.outputRoot ?? null
+  });
+  const rawParams = {
+    ...block.params,
+    ...(options.params ?? {})
+  };
+
+  return {
+    ...block,
+    inputs: {
+      ...block.inputs,
+      ...(options.inputs ?? {})
+    },
+    outputs: {
+      ...block.outputs,
+      ...(options.outputs ?? {})
+    },
+    params:
+      definition.source === "external-plugin"
+        ? rawParams
+        : normalizeIntegralParams(rawParams, definition.paramsSchema)
+  };
+}
+
+const FOLLOWING_INTEGRAL_BLOCK_PROJECTION_PATTERN =
+  /^(?:(?:\r?\n){2}(?:(?:!\[\]\([^\r\n)]*\))|(?:```(?:integral-error|integral-log)\r?\n[\s\S]*?\r?\n```)))+/u;
+
+function insertIntegralBlockMarkdown(
+  markdown: string,
+  options: {
+    blockMarkdown: string;
+    insertAfterBlockId: string | null;
+    markdownHeading: string | null;
+  }
+): string {
+  const insertedMarkdown = [options.markdownHeading, options.blockMarkdown]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .join("\n\n");
+  const insertionIndex = options.insertAfterBlockId
+    ? resolveIntegralBlockInsertionIndex(markdown, options.insertAfterBlockId)
+    : markdown.length;
+
+  return insertMarkdownAtIndex(markdown, insertionIndex, insertedMarkdown);
+}
+
+function resolveIntegralBlockInsertionIndex(markdown: string, blockId: string): number {
+  const match = findIntegralBlockById(markdown, blockId);
+
+  if (!match) {
+    return markdown.length;
+  }
+
+  const afterBlock = markdown.slice(match.endIndex);
+  const projectionMatch = FOLLOWING_INTEGRAL_BLOCK_PROJECTION_PATTERN.exec(afterBlock);
+
+  return match.endIndex + (projectionMatch?.[0].length ?? 0);
+}
+
+function insertMarkdownAtIndex(markdown: string, insertionIndex: number, insertedMarkdown: string): string {
+  const before = markdown.slice(0, insertionIndex).replace(/\s*$/u, "");
+  const after = markdown.slice(insertionIndex).replace(/^\s*/u, "");
+  const parts = [before, insertedMarkdown.trim(), after].filter((value) => value.length > 0);
+
+  return `${parts.join("\n\n")}\n`;
+}
+
+function isHtmlWorkspaceTarget(target: string): boolean {
+  const pathPart = target.split("#", 1)[0]?.trim().toLowerCase() ?? "";
+  return pathPart.endsWith(".html") || pathPart.endsWith(".htm");
 }
 
 type ImageCropInput = z.infer<typeof IMAGE_CROP_INPUT_SCHEMA>;
