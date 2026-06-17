@@ -15,8 +15,8 @@
     "plugins:package:shimadzu-lc": "node src/dev/plugin-package-builder.mjs package plugins/shimadzu-lc",
     "plugins:package:all": "node src/dev/plugin-package-builder.mjs package plugins/shimadzu-lc",
     "plugins:where": "node src/dev/plugin-installer.mjs where",
-    "plugins:install:all": "node src/dev/plugin-installer.mjs install plugins/shimadzu-lc plugins/image-analysis-pack",
-    "plugins:uninstall:all": "node src/dev/plugin-installer.mjs uninstall plugins/shimadzu-lc plugins/image-analysis-pack",
+    "plugins:install:all": "node src/dev/plugin-installer.mjs install plugins/shimadzu-lc plugins/image-analysis-pack plugins/gradient-opt-pack",
+    "plugins:uninstall:all": "node src/dev/plugin-installer.mjs uninstall plugins/shimadzu-lc plugins/image-analysis-pack plugins/gradient-opt-pack",
     "mcp:playwright": "node src/dev/integral-playwright-mcp.mjs",
     "start": "electron dist-electron/main/main.js",
     "dist:win": "npm run build && electron-builder --win nsis --publish never"

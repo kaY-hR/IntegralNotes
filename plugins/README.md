@@ -6,6 +6,8 @@
   - LC 系 block の sample plugin source
 - `plugins/image-analysis-pack`
   - `.icv` viewer、画像解析 skill、Python helper/template をまとめた package source
+- `plugins/gradient-opt-pack`
+  - LC グラジエント最適化 skill と Python block をまとめた package source
 - `plugins/dist`
   - zip / bat の配布物出力先
 
