@@ -41,8 +41,8 @@ from gradopt_core import (
 
 
 @integral_block(
-    display_name="LC結果を反映して次グラジエントを提案",
-    description="Shimadzu LC の run-result dataset を pending trial に反映し、次のグラジエント案を出力します。",
+    display_name="LC結果を反映して次候補を作成",
+    description="Shimadzu LC の run-result dataset を pending trial に反映し、LLMレビュー用の次グラジエント候補を出力します。",
     inputs=[
         {
             "name": "trials",

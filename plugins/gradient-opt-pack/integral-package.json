@@ -7,6 +7,7 @@
     "skills": ["skills/gradient-optimization"],
     "pythonBlocks": [
       "scripts/start_optimization.py:main",
+      "scripts/revise_next_gradient.py:main",
       "scripts/append_result_and_suggest.py:main"
     ]
   }

@@ -39,7 +39,7 @@ from gradopt_core import (
 
 @integral_block(
     display_name="グラジエント最適化を開始",
-    description="OptGrad の初回 trials.json と最初の LC グラジエント案を作成します。",
+    description="OptGrad の初回 trials.json と最初の LC グラジエント候補を作成します。",
     inputs=[],
     outputs=[
         {
