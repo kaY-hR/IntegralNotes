@@ -36,6 +36,7 @@ import { AiSkillCompletionList } from "./AiSkillCompletionList";
 interface AIChatPanelProps {
   contextRelativePath: string | null;
   noteOverrides: Record<string, string>;
+  onWorkspaceFilesUpdated: (relativePaths: readonly string[], statusMessage?: string) => void;
   selectedEntryPaths: string[];
   workspaceRevision: number;
   workspaceRootName: string | null;
@@ -48,6 +49,7 @@ interface AiSkillCompletionState extends AiSkillTextTrigger {
 export function AIChatPanel({
   contextRelativePath,
   noteOverrides,
+  onWorkspaceFilesUpdated,
   selectedEntryPaths,
   workspaceRevision,
   workspaceRootName
@@ -552,6 +554,13 @@ export function AIChatPanel({
         ),
         ...result.messages
       ];
+
+      if (result.updatedWorkspaceRelativePaths.length > 0) {
+        onWorkspaceFilesUpdated(
+          result.updatedWorkspaceRelativePaths,
+          "AI Chat が workspace file を更新しました"
+        );
+      }
 
       setMessages(finalMessages);
       try {

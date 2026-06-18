@@ -213,6 +213,7 @@ export class AiAgentService {
   }): Promise<{
     diagnostics: AiChatMessageDiagnostics;
     text: string;
+    updatedWorkspaceRelativePaths: string[];
   }> {
     const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const toolContext = await this.createToolContext(context, hostCommand);
@@ -264,7 +265,8 @@ export class AiAgentService {
         stepCount: result.steps.length,
         toolTrace
       },
-      text: responseText
+      text: responseText,
+      updatedWorkspaceRelativePaths: collectUpdatedWorkspaceRelativePaths(result.steps)
     };
   }
 
@@ -295,6 +297,7 @@ export class AiAgentService {
   }): Promise<{
     diagnostics: AiChatMessageDiagnostics;
     text: string;
+    updatedWorkspaceRelativePaths: string[];
   }> {
     const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const toolContext = useWorkspaceTools
@@ -366,7 +369,8 @@ export class AiAgentService {
         stepCount: result.steps.length,
         toolTrace
       },
-      text: responseText
+      text: responseText,
+      updatedWorkspaceRelativePaths: collectUpdatedWorkspaceRelativePaths(result.steps)
     };
   }
 
@@ -383,6 +387,7 @@ export class AiAgentService {
   }): Promise<{
     diagnostics: AiChatMessageDiagnostics;
     text: string;
+    updatedWorkspaceRelativePaths: string[];
   }> {
     const result = await agent.stream({
       messages,
@@ -436,7 +441,8 @@ export class AiAgentService {
         stepCount: steps.length,
         toolTrace
       },
-      text: finalResponseText
+      text: finalResponseText,
+      updatedWorkspaceRelativePaths: collectUpdatedWorkspaceRelativePaths(steps as any)
     };
   }
 
@@ -1811,6 +1817,66 @@ function determineToolTraceStatus(
   }
 
   return output === undefined ? "error" : "success";
+}
+
+function collectUpdatedWorkspaceRelativePaths(
+  steps: ReadonlyArray<{
+    readonly toolResults?: ReadonlyArray<{
+      readonly output: unknown;
+      readonly toolName: string;
+    }>;
+  }>
+): string[] {
+  const paths = new Set<string>();
+  const addPath = (value: unknown): void => {
+    if (typeof value !== "string" || value.trim().length === 0) {
+      return;
+    }
+
+    paths.add(normalizeWorkspaceRelativePath(value));
+  };
+
+  for (const step of steps) {
+    for (const result of step.toolResults ?? []) {
+      const output = result.output;
+
+      if (!isRecord(output)) {
+        continue;
+      }
+
+      if (
+        result.toolName === "writeWorkspaceFile" &&
+        output.saved === true &&
+        output.validationStatus !== "error"
+      ) {
+        addPath(output.path);
+        continue;
+      }
+
+      if (
+        result.toolName === "appendIntegralBlockToNote" &&
+        output.noteSaved === true &&
+        output.validationStatus !== "error"
+      ) {
+        addPath(output.notePath);
+        continue;
+      }
+
+      if (
+        result.toolName === "runAnalysisBlock" &&
+        output.noteSaved === true &&
+        output.validationStatus !== "error"
+      ) {
+        addPath(output.notePath);
+
+        if (Array.isArray(output.updatedReferenceFiles)) {
+          output.updatedReferenceFiles.forEach(addPath);
+        }
+      }
+    }
+  }
+
+  return Array.from(paths);
 }
 
 function summarizeToolInput(toolName: string, input: unknown): string {

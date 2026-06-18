@@ -443,36 +443,45 @@ export class AiChatService {
     });
     const stream = createAiAgentStreamCallbacks(request.streamId ?? null, options);
     const assistantCreatedAt = new Date().toISOString();
-    const assistantMessage: AiChatMessage =
-      runtimeSelection.mode === "stub"
-        ? {
-            createdAt: assistantCreatedAt,
-            id: createChatMessageId("assistant"),
-            role: "assistant",
-            text: buildStubResponse(prompt, request.context, normalizedHistoryResult.history.length, status)
-          }
-        : {
-            createdAt: assistantCreatedAt,
-            id: createChatMessageId("assistant"),
-            role: "assistant",
-            ...(await this.submitWithAgentRuntime({
-              context: request.context,
-              hostCommand: {
-                shellExecutablePath: settings.shellExecutablePath ?? null
-              },
-              history: normalizedHistoryResult.history,
-              runtimeSelection,
-              stream,
-              systemPrompt: appendExplicitSkillInstructions(
-                systemPrompts.chatPanel,
-                requestedSkills
-              )
-            }))
-          };
+    let updatedWorkspaceRelativePaths: string[] = [];
+    let assistantMessage: AiChatMessage;
+
+    if (runtimeSelection.mode === "stub") {
+      assistantMessage = {
+        createdAt: assistantCreatedAt,
+        id: createChatMessageId("assistant"),
+        role: "assistant",
+        text: buildStubResponse(prompt, request.context, normalizedHistoryResult.history.length, status)
+      };
+    } else {
+      const agentResult = await this.submitWithAgentRuntime({
+        context: request.context,
+        hostCommand: {
+          shellExecutablePath: settings.shellExecutablePath ?? null
+        },
+        history: normalizedHistoryResult.history,
+        runtimeSelection,
+        stream,
+        systemPrompt: appendExplicitSkillInstructions(
+          systemPrompts.chatPanel,
+          requestedSkills
+        )
+      });
+
+      updatedWorkspaceRelativePaths = agentResult.updatedWorkspaceRelativePaths;
+      assistantMessage = {
+        createdAt: assistantCreatedAt,
+        diagnostics: agentResult.diagnostics,
+        id: createChatMessageId("assistant"),
+        role: "assistant",
+        text: agentResult.text
+      };
+    }
     const toolMessages = buildToolMessages(assistantMessage);
 
     const response: SubmitAiChatResult = {
       messages: [...toolMessages, assistantMessage],
+      updatedWorkspaceRelativePaths,
       userMessage: normalizedHistoryResult.updatedUserMessage
     };
 
@@ -1346,7 +1355,9 @@ export class AiChatService {
     runtimeSelection: Extract<ResolvedAiRuntime, { mode: "direct" | "gateway" }>;
     stream?: AiAgentStreamCallbacks;
     systemPrompt: string;
-  }): Promise<Pick<AiChatMessage, "diagnostics" | "text">> {
+  }): Promise<Pick<AiChatMessage, "diagnostics" | "text"> & {
+    updatedWorkspaceRelativePaths: string[];
+  }> {
     try {
       const result = await this.aiAgentService.submit({
         context,
@@ -1359,7 +1370,8 @@ export class AiChatService {
 
       return {
         diagnostics: result.diagnostics,
-        text: result.text
+        text: result.text,
+        updatedWorkspaceRelativePaths: result.updatedWorkspaceRelativePaths
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

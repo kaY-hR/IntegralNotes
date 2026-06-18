@@ -268,6 +268,7 @@ export interface SubmitAiChatRequest {
 
 export interface SubmitAiChatResult {
   messages: AiChatMessage[];
+  updatedWorkspaceRelativePaths: string[];
   userMessage?: AiChatMessage;
 }
 

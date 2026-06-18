@@ -16,6 +16,7 @@ export interface WorkspaceToolPluginRenderContext {
   onPluginRuntimeChanged: (message: string) => Promise<void>;
   onRefreshWorkspace: (message?: string) => Promise<void>;
   onSetStatusMessage: (message: string) => void;
+  onWorkspaceFilesUpdated: (relativePaths: readonly string[], statusMessage?: string) => void;
   selectedEntryPaths: string[];
   workspaceEntries: WorkspaceEntry[];
   workspaceRevision: number;
