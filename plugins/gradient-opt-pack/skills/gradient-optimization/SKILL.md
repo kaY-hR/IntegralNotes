@@ -51,7 +51,12 @@ Use package blocks through `.packages/gradient-opt-pack/scripts/...`; do not cop
 
 ### Start
 
-Insert and run `.packages/gradient-opt-pack/scripts/start_optimization.py:main` to create:
+Insert a block with `appendIntegralBlockToNote` using:
+
+- `pluginId`: `general-analysis`
+- `blockType`: `.packages/gradient-opt-pack/scripts/start_optimization.py:main`
+
+Then run it to create:
 
 - `trials.json`
 - `next_gradient.json`
@@ -65,7 +70,12 @@ Read `next_gradient.json`. Its `shimadzu_params_patch` can be copied into a fres
 
 If the package candidate is acceptable, use it as-is.
 
-If you revise the candidate, first insert and run `.packages/gradient-opt-pack/scripts/revise_next_gradient.py:main` with:
+If you revise the candidate, first insert and run a block with:
+
+- `pluginId`: `general-analysis`
+- `blockType`: `.packages/gradient-opt-pack/scripts/revise_next_gradient.py:main`
+
+Use these inputs and params:
 
 - input `trials`: the latest trials JSON
 - `params.gradient_json` or `params.time_prog_json`: the selected gradient points as JSON
@@ -85,7 +95,12 @@ Run it with `runAnalysisBlock`. Do not re-run executed blocks whose `out:` value
 
 ### Append Result
 
-After the LC run, inspect the generated chromatogram/report HTML. Then insert and run `.packages/gradient-opt-pack/scripts/append_result_and_suggest.py:main` with:
+After the LC run, inspect the generated chromatogram/report HTML. Then insert and run a block with:
+
+- `pluginId`: `general-analysis`
+- `blockType`: `.packages/gradient-opt-pack/scripts/append_result_and_suggest.py:main`
+
+Use these inputs:
 
 - input `trials`: the latest trials JSON, including any LLM revision
 - input `lc_result`: the Shimadzu LC `raw-result` dataset

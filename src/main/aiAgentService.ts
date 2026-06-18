@@ -1360,11 +1360,19 @@ function createPersistentWorkspaceTools(
         }
 
         if (definition.pythonPackage && !definition.pythonPackage.imported) {
-          const imported = await importPackageScriptsForPythonBlock(workspaceRootPath, blockType, {
-            overwrite: false
-          });
+          const imported = await importPackageScriptsForPythonBlock(
+            workspaceRootPath,
+            definition.blockType,
+            {
+              overwrite: false
+            }
+          );
           importedPackageId = imported.packageId;
-          definition = await findBlockTypeDefinition(integralWorkspaceService, pluginId, blockType);
+          definition = await findBlockTypeDefinition(
+            integralWorkspaceService,
+            definition.pluginId,
+            definition.blockType
+          );
 
           if (!definition) {
             throw new Error(`block definition was not found after package import: ${pluginId}/${blockType}`);
@@ -2459,8 +2467,95 @@ async function findBlockTypeDefinition(
   return (
     catalog.blockTypes.find(
       (candidate) => candidate.pluginId === pluginId && candidate.blockType === blockType
-    ) ?? null
+    ) ??
+    findPackagePythonBlockAliasDefinition(pluginId, blockType, catalog.blockTypes) ??
+    null
   );
+}
+
+function findPackagePythonBlockAliasDefinition(
+  pluginId: string,
+  blockType: string,
+  definitions: readonly IntegralBlockTypeDefinition[]
+): IntegralBlockTypeDefinition | null {
+  const normalizedPluginId = pluginId.trim();
+  const normalizedBlockType = normalizePackageBlockAliasValue(blockType);
+
+  if (!normalizedPluginId || !normalizedBlockType) {
+    return null;
+  }
+
+  return (
+    definitions.find((definition) => {
+      const packageId = definition.pythonPackage?.packageId;
+
+      return (
+        packageId === normalizedPluginId &&
+        createPackagePythonBlockAliases(definition.blockType, packageId).has(normalizedBlockType)
+      );
+    }) ?? null
+  );
+}
+
+function createPackagePythonBlockAliases(blockType: string, packageId: string): Set<string> {
+  const canonical = normalizePackageBlockAliasValue(blockType);
+  const packagePrefix = `.packages/${packageId}/`;
+  const aliases = new Set<string>();
+  const add = (value: string): void => {
+    const normalized = normalizePackageBlockAliasValue(value);
+
+    if (normalized.length > 0) {
+      aliases.add(normalized);
+    }
+  };
+
+  add(canonical);
+
+  const relative = canonical.startsWith(packagePrefix)
+    ? canonical.slice(packagePrefix.length)
+    : canonical;
+  const withoutScripts = relative.startsWith("scripts/")
+    ? relative.slice("scripts/".length)
+    : relative;
+
+  for (const value of [relative, withoutScripts]) {
+    add(value);
+    add(`${packageId}/${value}`);
+  }
+
+  for (const value of [canonical, relative, withoutScripts]) {
+    const separatorIndex = value.lastIndexOf(":");
+    const scriptPath = separatorIndex >= 0 ? value.slice(0, separatorIndex) : value;
+    const functionName = separatorIndex >= 0 ? value.slice(separatorIndex + 1) : "";
+    const withoutExtension = scriptPath.endsWith(".py")
+      ? scriptPath.slice(0, -".py".length)
+      : scriptPath;
+
+    add(scriptPath);
+    add(withoutExtension);
+
+    if (functionName.length > 0) {
+      add(`${withoutExtension}:${functionName}`);
+    }
+
+    add(`${packageId}/${scriptPath}`);
+    add(`${packageId}/${withoutExtension}`);
+
+    if (functionName.length > 0) {
+      add(`${packageId}/${withoutExtension}:${functionName}`);
+    }
+  }
+
+  return aliases;
+}
+
+function normalizePackageBlockAliasValue(value: string): string {
+  return value
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/^\/+/u, "")
+    .replace(/^workspace\/+/u, "")
+    .replace(/\/+/gu, "/");
 }
 
 function createAgentInitialIntegralBlock(
