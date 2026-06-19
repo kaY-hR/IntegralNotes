@@ -82,7 +82,7 @@ Run it with `runAnalysisBlock`. Do not re-run executed blocks whose `out:` value
 After the LC run, inspect the generated chromatogram/report HTML. Then insert and run a block with:
 
 - `pluginId`: `general-analysis`
-- `blockType`: `.packages/gradient-opt-pack/scripts/append_result_and_suggest.py:main`
+- `blockType`: `.packages/gradient-opt-pack/scripts/append_lc_result.py:main`
 
 Use these inputs:
 
@@ -96,7 +96,7 @@ This block records the result and outputs an observation summary. It does not cr
 When you have chosen the next gradient, insert and run a block with:
 
 - `pluginId`: `general-analysis`
-- `blockType`: `.packages/gradient-opt-pack/scripts/revise_next_gradient.py:main`
+- `blockType`: `.packages/gradient-opt-pack/scripts/record_selected_gradient.py:main`
 
 Use these inputs and params:
 
