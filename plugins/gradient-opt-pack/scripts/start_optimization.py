@@ -38,8 +38,8 @@ from gradopt_core import (
 
 
 @integral_block(
-    display_name="グラジエント最適化を開始",
-    description="OptGrad の初回 trials.json と最初の LC グラジエント候補を作成します。",
+    display_name="グラジエント最適化ログを開始",
+    description="OptGrad の trials.json を作成し、開始時パラメータから初回 trial のグラジエントを記録します。",
     inputs=[],
     outputs=[
         {
@@ -64,7 +64,7 @@ from gradopt_core import (
         "properties": {
             "analysis_time": {
                 "type": "number",
-                "title": "探索時の分析時間 min",
+                "title": "既定分析時間 min",
                 "default": 20.0,
                 "minimum": 1.0,
             },
@@ -100,24 +100,12 @@ from gradopt_core import (
                 "default": 1.5,
                 "minimum": 0.0,
             },
-            "plateau_count": {
-                "type": "integer",
-                "title": "同時に扱う plateau 数",
-                "default": 2,
-                "minimum": 1,
-            },
             "wash_concentration": {
                 "type": "number",
                 "title": "洗浄B濃度 %",
                 "default": 95.0,
                 "minimum": 0.0,
                 "maximum": 100.0,
-            },
-            "max_iterations": {
-                "type": "integer",
-                "title": "最大試行回数",
-                "default": 12,
-                "minimum": 1,
             },
         },
     },

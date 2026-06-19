@@ -35,14 +35,13 @@ from gradopt_core import (
     load_trials_document,
     make_next_gradient_payload,
     save_json,
-    suggest_after_append,
     write_summary_html,
 )
 
 
 @integral_block(
-    display_name="LC結果を反映して次候補を作成",
-    description="Shimadzu LC の run-result dataset を pending trial に反映し、LLMレビュー用の次グラジエント候補を出力します。",
+    display_name="LC結果を記録",
+    description="Shimadzu LC の run-result dataset を pending trial に反映し、ピーク表とクロマトグラムを含む観察サマリを出力します。",
     inputs=[
         {
             "name": "trials",
@@ -90,10 +89,9 @@ def main(inputs: dict[str, str | None], outputs: dict[str, str], params: dict[st
 
     document = load_trials_document(trials_path)
     document = append_lc_result(document, lc_result_path)
-    document = suggest_after_append(document)
     next_gradient = make_next_gradient_payload(document)
 
     save_json(outputs["updated_trials"], document)
     save_json(outputs["next_gradient"], next_gradient)
     write_summary_html(outputs["summary"], document, next_gradient)
-    print(document.get("message", "Gradient suggestion updated."))
+    print(document.get("message", "LC result recorded."))

@@ -32,10 +32,10 @@ if _package_shared:
 
 from integral import integral_block
 from gradopt_core import (
-    find_best_trial,
     load_trials_document,
     make_next_gradient_payload,
     normalize_gradient,
+    record_selected_gradient,
     save_json,
     write_summary_html,
 )
@@ -43,7 +43,7 @@ from gradopt_core import (
 
 @integral_block(
     display_name="LLM選定グラジエントを記録",
-    description="LLMがレビューして採用・微修正した次グラジエントを pending trial に反映します。",
+    description="LLMが観察結果から選定した次グラジエントを新しい pending trial として記録します。既存 pending trial がある場合は更新します。",
     inputs=[
         {
             "name": "trials",
@@ -87,7 +87,7 @@ from gradopt_core import (
             "rationale": {
                 "type": "string",
                 "title": "採用理由",
-                "description": "候補を採用または修正した理由。後でtrial履歴から判断を追えるように短く書く。",
+                "description": "観察結果からこのグラジエントを選んだ理由。後でtrial履歴から判断を追えるように短く書く。",
                 "default": "",
             },
         },
@@ -100,52 +100,15 @@ def main(inputs: dict[str, str | None], outputs: dict[str, str], params: dict[st
         raise ValueError("input 'trials' is required.")
 
     document = load_trials_document(trials_path)
-    trials = [dict(trial) for trial in document.get("trials", [])]
-    pending_index = _find_pending_trial_index(trials)
-
-    if pending_index is None:
-        raise ValueError("No pending trial with result=null was found.")
-
     gradient = _read_gradient(params)
-    pending_trial = dict(trials[pending_index])
-    opt_data = dict(pending_trial.get("opt_data", {}))
-    step_data = dict(opt_data.get("step_data", {}))
     rationale = str(params.get("rationale") or "").strip()
-
-    step_data["llm_rationale"] = rationale
-    step_data["llm_selected_gradient"] = gradient
-    opt_data["phase"] = opt_data.get("phase") or "llm_reviewed"
-    opt_data["step"] = "llm_selected"
-    opt_data["step_data"] = step_data
-    pending_trial["grad"] = gradient
-    pending_trial["opt_data"] = opt_data
-    trials[pending_index] = pending_trial
-
-    next_document = dict(document)
-    next_document["trials"] = trials
-    next_document["is_completed"] = False
-    next_document["message"] = (
-        "LLM-reviewed gradient recorded."
-        + (f" Rationale: {rationale}" if rationale else "")
-    )
-    next_document["best_trial"] = find_best_trial(
-        trials,
-        float(next_document.get("conditions", {}).get("min_resolution_constraint", 1.5)),
-    )
+    next_document = record_selected_gradient(document, gradient, rationale=rationale)
     next_gradient = make_next_gradient_payload(next_document)
 
     save_json(outputs["updated_trials"], next_document)
     save_json(outputs["next_gradient"], next_gradient)
     write_summary_html(outputs["summary"], next_document, next_gradient)
     print(next_document["message"])
-
-
-def _find_pending_trial_index(trials: list[dict[str, Any]]) -> int | None:
-    for index in range(len(trials) - 1, -1, -1):
-        if trials[index].get("result") is None:
-            return index
-
-    return None
 
 
 def _read_gradient(params: dict[str, Any]) -> list[dict[str, float]]:
