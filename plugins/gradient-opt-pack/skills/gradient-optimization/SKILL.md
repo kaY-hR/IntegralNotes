@@ -75,7 +75,9 @@ Read `next_gradient.json`. If it contains a pending gradient, copy `shimadzu_par
 - `params.wash-concentration`
 - a new output path for `raw-result`
 
-Run it with `runAnalysisBlock`. Do not re-run executed blocks whose `out:` values are managed data IDs.
+Run it with `runAnalysisBlock` when the user explicitly asks you to execute the LC trial or clearly approves execution. Do not say that the agent cannot run `shimadzu-lc/run-sequence`; it uses the same execution pipeline as the UI. Because this can operate real LC hardware through LabSolutions Sync, confirm the trial number, method, gradient, analysis time, and output path before running unless the user already did so.
+
+Do not re-run executed blocks whose `out:` values are managed data IDs.
 
 ### Append Result
 
@@ -122,6 +124,7 @@ If `next_gradient.json` has an empty `gradient`, no next gradient has been recor
 - Prefer `appendIntegralBlockToNote` over hand-writing `itg-notes` YAML.
 - Use the latest `trials.json` as the state source of truth.
 - Use Shimadzu LC result datasets with datatype `shimadzu-lc/run-result`.
+- The agent can execute `shimadzu-lc/run-sequence` via `runAnalysisBlock` after explicit user approval; do not hand it back as user-only work.
 - If `runAnalysisBlock` returns `executionStatus: "error"`, stop and report `errorStage`, `errorMessage`, and `logLines`.
 - State your gradient decision and rationale clearly before recording it.
 - Do not describe the package as having proposed the next gradient. The LLM owns the proposal.

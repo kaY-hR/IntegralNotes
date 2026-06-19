@@ -671,7 +671,7 @@ function buildBashToolInstructions(skillInstructions?: string): string {
     "Any writes done through bash/writeFile are overlay-only preview changes. They do not persist to the real workspace yet.",
     "Use writeWorkspaceFile when you need to persist a real workspace text edit.",
     "Use appendIntegralBlockToNote when you need to add a new itg-notes block. It uses the same block catalog defaults as the UI and imports package Python blocks when needed.",
-    "Use runAnalysisBlock when you need to execute an existing visible itg-notes block by source note path and block ID. If it returns htmlReportPaths, inspect relevant reports with renderWorkspaceDocument.",
+    "Use runAnalysisBlock when you need to execute an existing visible itg-notes block by source note path and block ID. This includes runtime-plugin blocks such as shimadzu-lc/run-sequence; do not claim those blocks are impossible for the agent to run. Because shimadzu-lc/run-sequence can operate real LC hardware through LabSolutions Sync, run it only when the user has explicitly asked you to execute that specific LC trial or has clearly approved it. If it returns htmlReportPaths, inspect relevant reports with renderWorkspaceDocument.",
     "Use runShellCommand only when you need a real host PowerShell command. It always asks the user for approval first, and the user may edit or reject the command.",
     "Do not tell the user that files were saved; instead describe preview changes or proposed edits."
   ];
@@ -1428,7 +1428,7 @@ function createPersistentWorkspaceTools(
 
     tools.runAnalysisBlock = tool({
       description:
-        "Execute an existing visible IntegralNotes itg-notes analysis block from a Markdown note by sourceNotePath and blockId. The tool runs the same executeIntegralBlock pipeline used by the UI, replaces the block YAML with execution outputs, appends generated report/log embeds to the note, saves the note, and returns created datasets plus generated HTML report paths. Use renderWorkspaceDocument on returned htmlReportPaths when you need to inspect charts such as chromatograms.",
+        "Execute an existing visible IntegralNotes itg-notes analysis block from a Markdown note by sourceNotePath and blockId. The tool runs the same executeIntegralBlock pipeline used by the UI, including runtime-plugin blocks such as shimadzu-lc/run-sequence. shimadzu-lc/run-sequence can operate real LC hardware through LabSolutions Sync, so run it only when the user has explicitly asked you to execute that specific LC trial or has clearly approved it. The tool replaces the block YAML with execution outputs, appends generated report/log embeds to the note, saves the note, and returns created datasets plus generated HTML report paths. Use renderWorkspaceDocument on returned htmlReportPaths when you need to inspect charts such as chromatograms.",
       inputSchema: z.object({
         blockId: z.string().min(1),
         purpose: z.string().optional(),
