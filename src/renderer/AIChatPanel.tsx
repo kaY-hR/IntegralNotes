@@ -46,6 +46,8 @@ interface AiSkillCompletionState extends AiSkillTextTrigger {
   selectedIndex: number;
 }
 
+const MAX_LIVE_TOOL_TRACE_ENTRIES = 30;
+
 export function AIChatPanel({
   contextRelativePath,
   noteOverrides,
@@ -227,7 +229,9 @@ export function AIChatPanel({
           break;
         case "tool-trace":
           if (event.toolTrace?.length) {
-            setStreamingToolTrace((current) => [...current, ...(event.toolTrace ?? [])]);
+            setStreamingToolTrace((current) =>
+              [...current, ...(event.toolTrace ?? [])].slice(-MAX_LIVE_TOOL_TRACE_ENTRIES)
+            );
           }
           break;
         case "error":

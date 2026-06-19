@@ -179,11 +179,25 @@ function appendAppLog(source: string, event: string, details?: unknown): void {
     });
 }
 
-function sendToWebContents(webContents: WebContents, channel: string, ...args: unknown[]): boolean {
+function getUnavailableWebContentsReason(webContents: WebContents): string | null {
   if (webContents.isDestroyed()) {
+    return "webContentsDestroyed";
+  }
+
+  if (webContents.isCrashed()) {
+    return "webContentsCrashed";
+  }
+
+  return null;
+}
+
+function sendToWebContents(webContents: WebContents, channel: string, ...args: unknown[]): boolean {
+  const unavailableReason = getUnavailableWebContentsReason(webContents);
+
+  if (unavailableReason) {
     appendAppLog("main", "ipc-send-skipped", {
       channel,
-      reason: "webContentsDestroyed"
+      reason: unavailableReason
     });
     return false;
   }
@@ -204,9 +218,15 @@ function sendToWebContents(webContents: WebContents, channel: string, ...args: u
 function createAiChatStreamOptions(event: IpcMainInvokeEvent): {
   onStreamEvent: (streamEvent: unknown) => void;
 } {
+  let canSendToRenderer = true;
+
   return {
     onStreamEvent: (streamEvent) => {
-      sendToWebContents(event.sender, "ai-chat:streamEvent", streamEvent);
+      if (!canSendToRenderer) {
+        return;
+      }
+
+      canSendToRenderer = sendToWebContents(event.sender, "ai-chat:streamEvent", streamEvent);
     }
   };
 }
