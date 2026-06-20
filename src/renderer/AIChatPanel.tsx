@@ -280,6 +280,10 @@ export function AIChatPanel({
         return "Direct Runtime";
       case "gateway":
         return "Gateway Runtime";
+      case "claude-agent-sdk":
+        return "Claude Agent SDK";
+      case "codex-sdk":
+        return "Codex SDK";
       default:
         return "Stub Runtime";
     }

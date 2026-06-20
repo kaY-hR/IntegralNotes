@@ -93,6 +93,7 @@ const SKIPPED_WORKSPACE_DIRECTORIES = new Set([
   "out"
 ]);
 const TOOL_LOOP_MAX_STEPS = 50;
+const CLAUDE_AGENT_SDK_MAX_TURNS_PER_STEP = 100;
 const WORKSPACE_MOUNT_PATH = "/workspace";
 const MODEL_IMAGE_THUMBNAIL_MAX_EDGE = 512;
 const MODEL_IMAGE_THUMBNAIL_MAX_BYTES = 120_000;
@@ -186,7 +187,63 @@ export type AiAgentExecutionRuntime =
       apiKey: string;
       mode: "openai-direct";
       modelId: string;
+    }
+  | {
+      apiKey?: string | null;
+      mode: "claude-agent-sdk";
+      modelId: string;
+      sdkModelId: string | null;
+      secretSource?: string;
+      workspaceRootPath: string | null;
+    }
+  | {
+      apiKey?: string | null;
+      mode: "codex-sdk";
+      modelId: string;
+      sdkModelId: string | null;
+      secretSource?: string;
+      workspaceRootPath: string | null;
     };
+
+type AiLanguageModelRuntime = Extract<
+  AiAgentExecutionRuntime,
+  { mode: "anthropic-direct" | "gateway" | "openai-direct" }
+>;
+
+type ExternalSdkRuntime = Extract<
+  AiAgentExecutionRuntime,
+  { mode: "claude-agent-sdk" | "codex-sdk" }
+>;
+
+interface ExternalSdkToolCall {
+  input: unknown;
+  name: string;
+}
+
+interface ExternalSdkToolResult {
+  input: unknown;
+  output: unknown;
+  status: "error" | "success";
+  toolName: string;
+}
+
+interface ExternalSdkTranscriptEntry {
+  role: "assistant" | "tool" | "user";
+  text: string;
+  toolCalls?: ExternalSdkToolCall[];
+  toolResults?: ExternalSdkToolResult[];
+}
+
+interface ExternalSdkTurnResponse {
+  text: string;
+  toolCalls: ExternalSdkToolCall[];
+}
+
+interface ExternalSdkToolSpec {
+  description: string;
+  inputSchema: Record<string, unknown>;
+  name: string;
+}
 
 export class AiAgentService {
   constructor(
@@ -215,8 +272,21 @@ export class AiAgentService {
     text: string;
     updatedWorkspaceRelativePaths: string[];
   }> {
-    const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const toolContext = await this.createToolContext(context, hostCommand);
+    const messages = history.map(toModelMessage).filter(isDefined);
+
+    if (isExternalSdkRuntime(runtime)) {
+      return this.runExternalSdkAgent({
+        instructions: buildAgentInstructions(context, toolContext, systemPrompt),
+        maxSteps: TOOL_LOOP_MAX_STEPS,
+        messages,
+        runtime,
+        stream,
+        tools: toolContext.tools
+      });
+    }
+
+    const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const tools = {
       ...toolContext.tools,
       ...(providerBuiltInTools?.tools ?? {})
@@ -233,7 +303,6 @@ export class AiAgentService {
       stopWhen: stepCountIs(TOOL_LOOP_MAX_STEPS),
       tools
     });
-    const messages = history.map(toModelMessage).filter(isDefined);
 
     if (stream) {
       return this.runStreamingAgent({
@@ -299,7 +368,6 @@ export class AiAgentService {
     text: string;
     updatedWorkspaceRelativePaths: string[];
   }> {
-    const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const toolContext = useWorkspaceTools
       ? await this.createToolContext(context, hostCommand, workspaceToolPolicy)
       : {
@@ -308,6 +376,30 @@ export class AiAgentService {
           tools: {},
           workspaceMounted: false
         };
+    const baseTools = {
+      ...toolContext.tools,
+      ...(extraTools ?? {})
+    };
+    const messages: ModelMessage[] = [
+      {
+        content: prompt,
+        role: "user"
+      }
+    ];
+
+    if (isExternalSdkRuntime(runtime)) {
+      return this.runExternalSdkAgent({
+        instructions: buildTaskInstructions(instructions, context, toolContext),
+        maxSteps,
+        messages,
+        runtime,
+        stream,
+        terminalToolNames,
+        tools: baseTools
+      });
+    }
+
+    const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const tools = {
       ...toolContext.tools,
       ...(providerBuiltInTools?.tools ?? {}),
@@ -332,12 +424,6 @@ export class AiAgentService {
       stopWhen,
       tools
     });
-    const messages: ModelMessage[] = [
-      {
-        content: prompt,
-        role: "user"
-      }
-    ];
 
     if (stream) {
       return this.runStreamingAgent({
@@ -446,8 +532,133 @@ export class AiAgentService {
     };
   }
 
+  private async runExternalSdkAgent({
+    instructions,
+    maxSteps,
+    messages,
+    runtime,
+    stream,
+    terminalToolNames,
+    tools
+  }: {
+    instructions: string;
+    maxSteps: number;
+    messages: ModelMessage[];
+    runtime: ExternalSdkRuntime;
+    stream?: AiAgentStreamCallbacks;
+    terminalToolNames?: readonly string[];
+    tools: ToolSet;
+  }): Promise<{
+    diagnostics: AiChatMessageDiagnostics;
+    text: string;
+    updatedWorkspaceRelativePaths: string[];
+  }> {
+    const toolSpecs = buildExternalSdkToolSpecs(tools);
+    const responseSchema = buildExternalSdkTurnResponseSchema(toolSpecs);
+    const transcript = modelMessagesToExternalTranscript(messages);
+    const allToolTrace: AiChatToolTraceEntry[] = [];
+    const allToolResults: ExternalSdkToolResult[] = [];
+    let finishReason: string | null = "stop";
+    let lastResponseText = "";
+    let executedSteps = 0;
+
+    for (let stepNumber = 1; stepNumber <= maxSteps; stepNumber += 1) {
+      executedSteps = stepNumber;
+
+      if (stepNumber > 1) {
+        stream?.onTextReset?.();
+      }
+
+      const turnResponse = await runExternalSdkTurn({
+        instructions,
+        responseSchema,
+        runtime,
+        toolSpecs,
+        transcript
+      });
+      const responseText = turnResponse.text.trim();
+      lastResponseText = responseText;
+
+      if (responseText.length > 0) {
+        stream?.onTextDelta?.(responseText);
+      }
+
+      const toolCalls = turnResponse.toolCalls;
+
+      if (toolCalls.length === 0) {
+        finishReason = "stop";
+        break;
+      }
+
+      const toolResults = await executeExternalSdkToolCalls({
+        stepNumber,
+        toolCalls,
+        tools
+      });
+      allToolResults.push(...toolResults);
+      const toolTrace = toolResults.map((result) => ({
+        inputSummary: summarizeToolInput(result.toolName, result.input),
+        outputSummary: summarizeToolOutput(result.toolName, result.output),
+        status: result.status,
+        stepNumber,
+        toolName: result.toolName
+      }));
+
+      if (toolTrace.length > 0) {
+        stream?.onToolTrace?.(toolTrace);
+        allToolTrace.push(...toolTrace);
+      }
+
+      transcript.push({
+        role: "assistant",
+        text: responseText,
+        toolCalls
+      });
+      transcript.push({
+        role: "tool",
+        text: formatExternalSdkToolResultsForTranscript(toolResults),
+        toolResults
+      });
+
+      if (
+        terminalToolNames?.some((toolName) =>
+          toolResults.some((result) => result.toolName === toolName && result.status === "success")
+        )
+      ) {
+        finishReason = "terminal-tool";
+        break;
+      }
+
+      finishReason = "tool-calls";
+    }
+
+    if (finishReason === "tool-calls" && executedSteps >= maxSteps) {
+      finishReason = "tool-call-loop-max-steps";
+    }
+
+    const responseText =
+      lastResponseText.length > 0 ? lastResponseText : buildFallbackAssistantText(allToolTrace, finishReason);
+
+    if (responseText.length === 0) {
+      throw new Error("External AI SDK returned no assistant text.");
+    }
+
+    return {
+      diagnostics: {
+        finishReason,
+        modelId: runtime.sdkModelId ?? runtime.modelId,
+        stepCount: executedSteps,
+        toolTrace: allToolTrace
+      },
+      text: responseText,
+      updatedWorkspaceRelativePaths: collectUpdatedWorkspaceRelativePaths([
+        { toolResults: allToolResults }
+      ])
+    };
+  }
+
   private createLanguageModel(
-    runtime: AiAgentExecutionRuntime
+    runtime: AiLanguageModelRuntime
   ): {
     model: LanguageModel;
     providerBuiltInTools?: AiProviderBuiltInToolInfo;
@@ -562,6 +773,513 @@ export class AiAgentService {
       workspaceMounted: true
     };
   }
+}
+
+function isExternalSdkRuntime(runtime: AiAgentExecutionRuntime): runtime is ExternalSdkRuntime {
+  return runtime.mode === "claude-agent-sdk" || runtime.mode === "codex-sdk";
+}
+
+function buildExternalSdkToolSpecs(tools: ToolSet): ExternalSdkToolSpec[] {
+  return Object.entries(tools)
+    .map(([name, toolDefinition]) => {
+      const description =
+        typeof (toolDefinition as any).description === "string"
+          ? (toolDefinition as any).description
+          : "";
+      const inputSchema = toExternalSdkJsonSchema((toolDefinition as any).inputSchema);
+
+      return {
+        description,
+        inputSchema,
+        name
+      };
+    })
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function toExternalSdkJsonSchema(inputSchema: unknown): Record<string, unknown> {
+  if (isRecord(inputSchema) && typeof inputSchema.toJSONSchema === "function") {
+    return normalizeJsonSchemaRecord(inputSchema.toJSONSchema());
+  }
+
+  try {
+    return normalizeJsonSchemaRecord(z.toJSONSchema(inputSchema as any));
+  } catch {
+    return {
+      additionalProperties: true,
+      type: "object"
+    };
+  }
+}
+
+function normalizeJsonSchemaRecord(value: unknown): Record<string, unknown> {
+  return isRecord(value)
+    ? value
+    : {
+        additionalProperties: true,
+        type: "object"
+      };
+}
+
+function buildExternalSdkTurnResponseSchema(
+  toolSpecs: readonly ExternalSdkToolSpec[]
+): Record<string, unknown> {
+  const toolNames =
+    toolSpecs.length > 0 ? toolSpecs.map((spec) => spec.name) : ["__no_tool__"];
+
+  return {
+    additionalProperties: false,
+    properties: {
+      text: {
+        type: "string"
+      },
+      tool_calls: {
+        items: {
+          additionalProperties: false,
+          properties: {
+            input_json: {
+              description:
+                "JSON object string for the tool input. Use {} when the tool takes no input.",
+              type: "string"
+            },
+            name: {
+              enum: toolNames,
+              type: "string"
+            }
+          },
+          required: ["name", "input_json"],
+          type: "object"
+        },
+        type: "array"
+      }
+    },
+    required: ["text", "tool_calls"],
+    type: "object"
+  };
+}
+
+async function runExternalSdkTurn({
+  instructions,
+  responseSchema,
+  runtime,
+  toolSpecs,
+  transcript
+}: {
+  instructions: string;
+  responseSchema: Record<string, unknown>;
+  runtime: ExternalSdkRuntime;
+  toolSpecs: readonly ExternalSdkToolSpec[];
+  transcript: readonly ExternalSdkTranscriptEntry[];
+}): Promise<ExternalSdkTurnResponse> {
+  const prompt = buildExternalSdkPrompt({
+    instructions,
+    runtime,
+    toolSpecs,
+    transcript
+  });
+  const rawResponse =
+    runtime.mode === "claude-agent-sdk"
+      ? await runClaudeAgentSdkTurn(runtime, prompt, responseSchema)
+      : await runCodexSdkTurn(runtime, prompt, responseSchema);
+
+  return normalizeExternalSdkTurnResponse(rawResponse);
+}
+
+async function runClaudeAgentSdkTurn(
+  runtime: Extract<ExternalSdkRuntime, { mode: "claude-agent-sdk" }>,
+  prompt: string,
+  responseSchema: Record<string, unknown>
+): Promise<unknown> {
+  const { query } = await importEsmModule<typeof import("@anthropic-ai/claude-agent-sdk")>(
+    "@anthropic-ai/claude-agent-sdk"
+  );
+  const sdkWorkingDirectory = await prepareExternalSdkWorkingDirectory(runtime.workspaceRootPath);
+  const resultStream = query({
+    prompt,
+    options: {
+      allowedTools: [],
+      cwd: sdkWorkingDirectory,
+      disallowedTools: ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write"],
+      env: buildExternalSdkLocalAuthEnv({
+        CLAUDE_AGENT_SDK_CLIENT_APP: "integralnotes-ai-chat/0.1.0"
+      }),
+      maxTurns: CLAUDE_AGENT_SDK_MAX_TURNS_PER_STEP,
+      model: runtime.sdkModelId ?? undefined,
+      outputFormat: {
+        schema: responseSchema,
+        type: "json_schema"
+      },
+      permissionMode: "dontAsk",
+      persistSession: false,
+      tools: []
+    }
+  });
+  let finalResult: unknown = null;
+  const errors: string[] = [];
+
+  try {
+    for await (const message of resultStream) {
+      if (!isRecord(message) || message.type !== "result") {
+        continue;
+      }
+
+      if (message.subtype === "success") {
+        finalResult = message.structured_output ?? message.result ?? null;
+        continue;
+      }
+
+      if (Array.isArray(message.errors)) {
+        errors.push(...message.errors.filter((item): item is string => typeof item === "string"));
+      }
+    }
+  } catch (error) {
+    const message = toStreamErrorMessage(error);
+
+    if (/maximum number of turns|error_max_turns/iu.test(message)) {
+      throw new Error(
+        `Claude Agent SDK reached its per-step turn limit (${CLAUDE_AGENT_SDK_MAX_TURNS_PER_STEP}) before returning structured output. ${message}`
+      );
+    }
+
+    throw error;
+  }
+
+  if (finalResult === null) {
+    throw new Error(
+      errors.length > 0
+        ? `Claude Agent SDK request failed: ${errors.join("; ")}`
+        : "Claude Agent SDK returned no result."
+    );
+  }
+
+  return finalResult;
+}
+
+async function runCodexSdkTurn(
+  runtime: Extract<ExternalSdkRuntime, { mode: "codex-sdk" }>,
+  prompt: string,
+  responseSchema: Record<string, unknown>
+): Promise<unknown> {
+  const { Codex } = await importEsmModule<typeof import("@openai/codex-sdk")>(
+    "@openai/codex-sdk"
+  );
+  const codex = new Codex({
+    env: buildExternalSdkLocalAuthEnv()
+  });
+  const sdkWorkingDirectory = await prepareExternalSdkWorkingDirectory(runtime.workspaceRootPath);
+  const thread = codex.startThread({
+    approvalPolicy: "never",
+    model: runtime.sdkModelId ?? undefined,
+    networkAccessEnabled: false,
+    sandboxMode: "read-only",
+    skipGitRepoCheck: true,
+    workingDirectory: sdkWorkingDirectory
+  });
+  const turn = await thread.run(prompt, {
+    outputSchema: responseSchema
+  });
+
+  return turn.finalResponse;
+}
+
+async function prepareExternalSdkWorkingDirectory(
+  workspaceRootPath: string | null
+): Promise<string> {
+  const workspaceKey = workspaceRootPath
+    ? createHash("sha1").update(path.resolve(workspaceRootPath)).digest("hex").slice(0, 12)
+    : "no-workspace";
+  const directoryPath = path.join(
+    os.tmpdir(),
+    "integralnotes-ai-chat-sdk-cwd",
+    workspaceKey
+  );
+
+  await fs.mkdir(directoryPath, { recursive: true });
+  return directoryPath;
+}
+
+const EXTERNAL_SDK_BLOCKED_API_ENV_KEYS = new Set([
+  "AI_GATEWAY_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "CODEX_API_KEY",
+  "OPENAI_API_KEY",
+  "VERCEL_OIDC_TOKEN"
+]);
+
+function buildExternalSdkLocalAuthEnv(
+  overrides: Record<string, string | undefined> = {}
+): Record<string, string> {
+  const env: Record<string, string> = {};
+
+  for (const [key, value] of Object.entries(process.env)) {
+    if (EXTERNAL_SDK_BLOCKED_API_ENV_KEYS.has(key.toUpperCase())) {
+      continue;
+    }
+
+    if (typeof value === "string") {
+      env[key] = value;
+    }
+  }
+
+  for (const [key, value] of Object.entries(overrides)) {
+    if (typeof value === "string" && value.length > 0) {
+      env[key] = value;
+    }
+  }
+
+  return env;
+}
+
+function normalizeExternalSdkTurnResponse(value: unknown): ExternalSdkTurnResponse {
+  const parsedValue = typeof value === "string" ? parseExternalSdkJsonResponse(value) : value;
+
+  if (!isRecord(parsedValue)) {
+    throw new Error("External AI SDK returned a response that was not a JSON object.");
+  }
+
+  const text = typeof parsedValue.text === "string" ? parsedValue.text : "";
+  const rawToolCalls = Array.isArray(parsedValue.tool_calls) ? parsedValue.tool_calls : [];
+
+  return {
+    text,
+    toolCalls: rawToolCalls
+      .map((item): ExternalSdkToolCall | null => {
+        if (!isRecord(item) || typeof item.name !== "string") {
+          return null;
+        }
+
+        const name = item.name.trim();
+
+        if (name.length === 0 || name === "__no_tool__") {
+          return null;
+        }
+
+        return {
+          input: parseExternalSdkToolInputJson(item),
+          name
+        };
+      })
+      .filter(isDefined)
+  };
+}
+
+function parseExternalSdkToolInputJson(item: Record<string, any>): unknown {
+  if (typeof item.input_json === "string") {
+    const trimmed = item.input_json.trim();
+
+    if (trimmed.length === 0) {
+      return {};
+    }
+
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isRecord(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  return item.input ?? {};
+}
+
+function parseExternalSdkJsonResponse(text: string): unknown {
+  const trimmed = text.trim();
+  const fencedMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
+  const jsonText = fencedMatch ? fencedMatch[1].trim() : trimmed;
+
+  try {
+    return JSON.parse(jsonText);
+  } catch (error) {
+    throw new Error(`External AI SDK returned invalid JSON: ${toStreamErrorMessage(error)}`);
+  }
+}
+
+function buildExternalSdkPrompt({
+  instructions,
+  runtime,
+  toolSpecs,
+  transcript
+}: {
+  instructions: string;
+  runtime: ExternalSdkRuntime;
+  toolSpecs: readonly ExternalSdkToolSpec[];
+  transcript: readonly ExternalSdkTranscriptEntry[];
+}): string {
+  const providerLabel =
+    runtime.mode === "claude-agent-sdk" ? "Claude Agent SDK" : "Codex SDK";
+
+  return [
+    "# IntegralNotes AI Chat Instructions",
+    instructions.trim(),
+    "",
+    "# SDK Boundary",
+    `You are running through ${providerLabel}. Use this SDK only as the reasoning and planning engine for IntegralNotes.`,
+    "Do not rely on SDK built-in file read, file edit, shell, or command tools.",
+    "The SDK process working directory is intentionally isolated from the real workspace.",
+    "If you need workspace inspection, file persistence, rendering, command execution, or insertion, request one of the IntegralNotes tools listed below through tool_calls.",
+    "All real workspace reads, file writes, and host commands must go through IntegralNotes tools so the app can validate, persist, and ask for approval.",
+    "",
+    "# Available IntegralNotes Tools",
+    JSON.stringify(toolSpecs, null, 2),
+    "",
+    "# Conversation Transcript",
+    formatExternalSdkTranscript(transcript),
+    "",
+    "# Response Contract",
+    "Return exactly one JSON object matching the provided schema.",
+    "`text` is the assistant text visible to the user for this turn.",
+    "`tool_calls` is an array of IntegralNotes tool calls to execute before the final answer. Use [] when no tool is needed.",
+    "Each tool call must use an exact tool `name` from Available IntegralNotes Tools.",
+    "Each tool call must set `input_json` to a JSON object string matching that tool schema, for example \"{\\\"path\\\":\\\"README.md\\\"}\".",
+    "Do not wrap the JSON in Markdown fences."
+  ].join("\n");
+}
+
+function modelMessagesToExternalTranscript(messages: readonly ModelMessage[]): ExternalSdkTranscriptEntry[] {
+  return messages.map((message) => ({
+    role: message.role === "assistant" ? "assistant" : "user",
+    text: modelMessageContentToText((message as any).content)
+  }));
+}
+
+function modelMessageContentToText(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+
+  if (!Array.isArray(content)) {
+    return "";
+  }
+
+  return content
+    .map((part) => {
+      if (isRecord(part) && part.type === "text" && typeof part.text === "string") {
+        return part.text;
+      }
+
+      if (isRecord(part) && part.type === "image") {
+        return "[image attachment omitted for external SDK runtime]";
+      }
+
+      return "";
+    })
+    .filter((part) => part.trim().length > 0)
+    .join("\n");
+}
+
+function formatExternalSdkTranscript(transcript: readonly ExternalSdkTranscriptEntry[]): string {
+  if (transcript.length === 0) {
+    return "(empty)";
+  }
+
+  return transcript
+    .map((entry, index) => {
+      const lines = [`## ${index + 1}. ${entry.role}`];
+      const text = entry.text.trim();
+
+      if (text.length > 0) {
+        lines.push(text);
+      }
+
+      if (entry.toolCalls && entry.toolCalls.length > 0) {
+        lines.push("");
+        lines.push("Requested tool calls:");
+        lines.push(JSON.stringify(entry.toolCalls, null, 2));
+      }
+
+      if (entry.toolResults && entry.toolResults.length > 0) {
+        lines.push("");
+        lines.push("Tool results:");
+        lines.push(formatExternalSdkToolResultsForTranscript(entry.toolResults));
+      }
+
+      return lines.join("\n");
+    })
+    .join("\n\n");
+}
+
+async function executeExternalSdkToolCalls({
+  stepNumber,
+  toolCalls,
+  tools
+}: {
+  stepNumber: number;
+  toolCalls: readonly ExternalSdkToolCall[];
+  tools: ToolSet;
+}): Promise<ExternalSdkToolResult[]> {
+  const results: ExternalSdkToolResult[] = [];
+
+  for (const [index, toolCall] of toolCalls.entries()) {
+    const toolDefinition = tools[toolCall.name] as
+      | {
+          execute?: (input: unknown, options?: unknown) => Promise<unknown> | unknown;
+          inputSchema?: unknown;
+        }
+      | undefined;
+
+    if (!toolDefinition?.execute) {
+      results.push({
+        input: toolCall.input,
+        output: { error: `Unknown IntegralNotes tool: ${toolCall.name}` },
+        status: "error",
+        toolName: toolCall.name
+      });
+      continue;
+    }
+
+    try {
+      const parsedInput = parseExternalSdkToolInput(toolDefinition.inputSchema, toolCall.input);
+      const output = await toolDefinition.execute(parsedInput, {
+        toolCallId: `external-sdk-${stepNumber}-${index + 1}`,
+        toolName: toolCall.name
+      });
+
+      results.push({
+        input: parsedInput,
+        output,
+        status: determineToolTraceStatus(toolCall.name, output),
+        toolName: toolCall.name
+      });
+    } catch (error) {
+      results.push({
+        input: toolCall.input,
+        output: { error: toStreamErrorMessage(error) },
+        status: "error",
+        toolName: toolCall.name
+      });
+    }
+  }
+
+  return results;
+}
+
+function parseExternalSdkToolInput(inputSchema: unknown, input: unknown): unknown {
+  if (isRecord(inputSchema) && typeof inputSchema.safeParse === "function") {
+    const parsed = inputSchema.safeParse(input);
+
+    if (!parsed.success) {
+      throw new Error(`Tool input validation failed: ${String(parsed.error)}`);
+    }
+
+    return parsed.data;
+  }
+
+  return input;
+}
+
+function formatExternalSdkToolResultsForTranscript(
+  toolResults: readonly ExternalSdkToolResult[]
+): string {
+  return JSON.stringify(
+    toolResults.map((result) => ({
+      input: result.input,
+      output: result.output,
+      status: result.status,
+      toolName: result.toolName
+    })),
+    null,
+    2
+  );
 }
 
 function buildAgentInstructions(
