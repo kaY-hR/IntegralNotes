@@ -186,27 +186,27 @@ const TOOL_LOOP_PROMPTLESS_CONTINUATION_MAX_STEPS = 50;
 const WORKSPACE_ENV_FILENAMES = [".env.local", ".env"] as const;
 const FALLBACK_MODELS: AiChatModelOption[] = [
   {
-    contextWindow: 400_000,
+    contextWindow: 1_000_000,
+    id: "openai/gpt-5.5",
+    label: "GPT-5.5",
+    provider: "openai"
+  },
+  {
+    contextWindow: 1_000_000,
     id: "openai/gpt-5.4",
     label: "GPT-5.4",
     provider: "openai"
   },
   {
-    contextWindow: 1_000_000,
-    id: "anthropic/claude-opus-4.7",
-    label: "Claude Opus 4.7",
-    provider: "anthropic"
+    contextWindow: 400_000,
+    id: "openai/gpt-5.4-mini",
+    label: "GPT-5.4 mini",
+    provider: "openai"
   },
   {
     contextWindow: 1_000_000,
-    id: "anthropic/claude-sonnet-4.6",
-    label: "Claude Sonnet 4.6",
-    provider: "anthropic"
-  },
-  {
-    contextWindow: 200_000,
-    id: "anthropic/claude-haiku-4-5",
-    label: "Claude Haiku 4.5",
+    id: "anthropic/claude-fable-5",
+    label: "Claude Fable 5",
     provider: "anthropic"
   },
   {
@@ -219,6 +219,12 @@ const FALLBACK_MODELS: AiChatModelOption[] = [
     contextWindow: 1_000_000,
     id: "anthropic/claude-sonnet-4-6",
     label: "Claude Sonnet 4.6",
+    provider: "anthropic"
+  },
+  {
+    contextWindow: 200_000,
+    id: "anthropic/claude-haiku-4-5",
+    label: "Claude Haiku 4.5",
     provider: "anthropic"
   },
   {
@@ -276,10 +282,10 @@ const MODEL_EXCLUSION_TOKENS = [
 ];
 const PREFERRED_MODEL_IDS = new Map(
   [
+    "openai/gpt-5.5",
     "openai/gpt-5.4",
     "openai/gpt-5.4-mini",
     "anthropic/claude-fable-5",
-    "anthropic/claude-opus-4-7",
     "anthropic/claude-opus-4-8",
     "anthropic/claude-sonnet-4-6",
     "anthropic/claude-haiku-4-5",

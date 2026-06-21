@@ -7,3 +7,6 @@ scripts/backup.bat
 scripts/submit.bat
 .integralnotes-dev.local.json
 **/__pycache__/
+.claude/
+.codex/
+docs/00_履歴/

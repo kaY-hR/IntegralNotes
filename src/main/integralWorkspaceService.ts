@@ -4780,6 +4780,10 @@ async function collectTrackableWorkspaceEntries(
       continue;
     }
 
+    if (entry.isDirectory() && AUTO_REGISTER_EXCLUDED_DIRECTORY_NAMES.has(entry.name)) {
+      continue;
+    }
+
     const nextRelativePath = currentRelativePath.length === 0
       ? entry.name
       : `${currentRelativePath}/${entry.name}`;

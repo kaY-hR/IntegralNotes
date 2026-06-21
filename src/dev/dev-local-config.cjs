@@ -6,7 +6,7 @@ const path = require("node:path");
 
 const CONFIG_FILE_NAME = ".integralnotes-dev.local.json";
 const DEFAULT_HOST = "127.0.0.1";
-const DEFAULT_DEV_PORT = 5173;
+const DEFAULT_DEV_PORT = 5243;
 const PORT_SCAN_LIMIT = 200;
 
 function readJsonFile(filePath) {

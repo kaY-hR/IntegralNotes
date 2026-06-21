@@ -75,6 +75,7 @@ import {
 import { AIChatSettingsDialog } from "./AIChatSettingsDialog";
 import { AppSettingsDialog } from "./AppSettingsDialog";
 import { InlineActionSettingsDialog } from "./InlineActionSettingsDialog";
+import { ThirdPartyNoticesDialog } from "./ThirdPartyNoticesDialog";
 
 type ReadonlyWorkspaceFileKind = Exclude<WorkspaceFileViewKind, "markdown">;
 type MarkdownEditorMode = "wysiwyg" | "text";
@@ -105,7 +106,7 @@ interface TreeContextMenuState {
   y: number;
 }
 
-type AppMenuId = "file" | "settings" | "tools";
+type AppMenuId = "file" | "help" | "settings" | "tools";
 
 interface AppMenuCommand {
   disabled?: boolean;
@@ -1165,6 +1166,7 @@ export function App(): JSX.Element {
   const [appSettingsDialogOpen, setAppSettingsDialogOpen] = useState(false);
   const [aiSettingsDialogOpen, setAiSettingsDialogOpen] = useState(false);
   const [inlineActionSettingsDialogOpen, setInlineActionSettingsDialogOpen] = useState(false);
+  const [thirdPartyNoticesDialogOpen, setThirdPartyNoticesDialogOpen] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
   const [appSettingsPending, setAppSettingsPending] = useState(false);
   const [hostCommandDialog, setHostCommandDialog] = useState<HostCommandDialogState | null>(null);
@@ -1195,6 +1197,7 @@ export function App(): JSX.Element {
     appSettingsDialogOpen ||
     aiSettingsDialogOpen ||
     inlineActionSettingsDialogOpen ||
+    thirdPartyNoticesDialogOpen ||
     hostCommandDialog !== null;
 
   useEffect(() => {
@@ -1448,15 +1451,21 @@ export function App(): JSX.Element {
 
   useEffect(() => {
     return window.integralNotes.onAiHostCommandWorkspaceSynced((event) => {
-      if (event.snapshot) {
-        applyWorkspaceSnapshot(event.snapshot, {
-          statusMessage: event.message
-        });
-        void Promise.all([refreshManagedDataTrackingIssues(), refreshAssetCatalog()]);
-        return;
-      }
+      void (async () => {
+        if (!event.snapshot) {
+          setStatusMessage(event.message);
+          return;
+        }
 
-      setStatusMessage(event.message);
+        applyWorkspaceSnapshot(event.snapshot);
+        const refreshedCount = await refreshCleanOpenMarkdownTabs();
+        await Promise.all([refreshManagedDataTrackingIssues(), refreshAssetCatalog()]);
+        setStatusMessage(
+          refreshedCount > 0
+            ? `${event.message} 開いているMarkdown ${refreshedCount} 件を再読込しました。`
+            : event.message
+        );
+      })();
     });
   });
 
@@ -1943,6 +1952,10 @@ export function App(): JSX.Element {
 
   const openInlineActionSettingsDialog = (): void => {
     setInlineActionSettingsDialogOpen(true);
+  };
+
+  const openThirdPartyNoticesDialog = (): void => {
+    setThirdPartyNoticesDialogOpen(true);
   };
 
   const saveAppSettings = async (request: SaveAppSettingsRequest): Promise<void> => {
@@ -2577,6 +2590,67 @@ export function App(): JSX.Element {
 
       return hasChanged ? nextTabs : currentTabs;
     });
+  };
+
+  const refreshCleanOpenMarkdownTabs = async (): Promise<number> => {
+    const candidates = Object.values(openTabsRef.current).filter(
+      (tab): tab is OpenMarkdownTab => isMarkdownTab(tab) && !isDirty(tab)
+    );
+    let refreshedCount = 0;
+
+    for (const tab of candidates) {
+      try {
+        const document = await window.integralNotes.readWorkspaceFile(tab.relativePath);
+
+        if (document.kind !== "markdown") {
+          continue;
+        }
+
+        const nextContent = document.content ?? "";
+        let didRefresh = false;
+
+        setOpenTabs((currentTabs) => {
+          const currentTab = currentTabs[tab.relativePath];
+
+          if (!isMarkdownTab(currentTab) || isDirty(currentTab)) {
+            return currentTabs;
+          }
+
+          if (
+            currentTab.content === nextContent &&
+            currentTab.savedContent === nextContent &&
+            currentTab.modifiedAt === document.modifiedAt &&
+            currentTab.name === document.name
+          ) {
+            return currentTabs;
+          }
+
+          const nextTab: OpenMarkdownTab = {
+            ...currentTab,
+            content: nextContent,
+            isSaving: false,
+            modifiedAt: document.modifiedAt,
+            name: document.name,
+            savedContent: nextContent
+          };
+          didRefresh = true;
+          syncTabLabel(tab.relativePath, nextTab.name, false);
+
+          return {
+            ...currentTabs,
+            [tab.relativePath]: nextTab
+          };
+        });
+
+        if (didRefresh) {
+          refreshedCount += 1;
+        }
+      } catch (error) {
+        console.warn("[Workspace] failed to refresh open markdown tab", tab.relativePath, error);
+      }
+    }
+
+    return refreshedCount;
   };
 
   const saveNote = async (relativePath: string, contentOverride?: string): Promise<void> => {
@@ -4287,6 +4361,20 @@ export function App(): JSX.Element {
           ]
         }
       ]
+    },
+    {
+      id: "help",
+      label: "ヘルプ",
+      sections: [
+        {
+          commands: [
+            {
+              label: "ライセンス表示",
+              onSelect: openThirdPartyNoticesDialog
+            }
+          ]
+        }
+      ]
     }
   ];
 
@@ -4844,6 +4932,14 @@ export function App(): JSX.Element {
             setInlineActionSettingsDialogOpen(false);
           }}
           onError={setStatusMessage}
+        />
+      ) : null}
+
+      {thirdPartyNoticesDialogOpen ? (
+        <ThirdPartyNoticesDialog
+          onClose={() => {
+            setThirdPartyNoticesDialogOpen(false);
+          }}
         />
       ) : null}
 

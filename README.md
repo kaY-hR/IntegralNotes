@@ -30,7 +30,7 @@ npm run dev
 }
 ```
 
-この設定により、複数 worktree で `npm run dev` しても `5173` を誤 reuse しない。
+この設定により、複数 worktree で `npm run dev` しても `5243` などの固定portを誤 reuse しない。
 
 ## Codex Playwright MCP
 
