@@ -962,6 +962,28 @@ function findSelectedTabId(model: FlexLayout.Model): string | undefined {
   return selectedTabId;
 }
 
+function findPrimaryTabSetId(model: FlexLayout.Model): string {
+  const mainTabset = model.getNodeById(MAIN_TABSET_ID);
+
+  if (mainTabset?.getType() === "tabset") {
+    return mainTabset.getId();
+  }
+
+  let firstTabSetId: string | undefined;
+
+  model.visitNodes((node) => {
+    if (!firstTabSetId && node.getType() === "tabset") {
+      firstTabSetId = node.getId();
+    }
+  });
+
+  return firstTabSetId ?? MAIN_TABSET_ID;
+}
+
+function findActiveTabSetId(model: FlexLayout.Model): string {
+  return model.getActiveTabset()?.getId() ?? findPrimaryTabSetId(model);
+}
+
 function findAdjacentLayoutTabId(
   model: FlexLayout.Model,
   selectedTabId: string | undefined,
@@ -1952,8 +1974,10 @@ export function App(): JSX.Element {
       return;
     }
 
-    const activeTabsetId =
-      model.getActiveTabset()?.getId() ?? model.getNodeById(MAIN_TABSET_ID)?.getId() ?? MAIN_TABSET_ID;
+    const targetTabsetId =
+      toolPlugin.id === "builtin:ai-chat" ? findPrimaryTabSetId(model) : findActiveTabSetId(model);
+    const dockLocation =
+      toolPlugin.id === "builtin:ai-chat" ? FlexLayout.DockLocation.RIGHT : FlexLayout.DockLocation.CENTER;
 
     model.doAction(
       FlexLayout.Actions.addNode(
@@ -1968,8 +1992,8 @@ export function App(): JSX.Element {
             toolId: toolPlugin.id
           }
         },
-        activeTabsetId,
-        FlexLayout.DockLocation.CENTER,
+        targetTabsetId,
+        dockLocation,
         -1,
         true
       )
@@ -2573,8 +2597,9 @@ export function App(): JSX.Element {
         [relativePath]: nextTab
       }));
 
-      const activeTabsetId =
-        model.getActiveTabset()?.getId() ?? model.getNodeById(MAIN_TABSET_ID)?.getId() ?? MAIN_TABSET_ID;
+      const targetTabsetId = isMarkdownTab(nextTab)
+        ? findPrimaryTabSetId(model)
+        : findActiveTabSetId(model);
 
       model.doAction(
         FlexLayout.Actions.addNode(
@@ -2588,7 +2613,7 @@ export function App(): JSX.Element {
               relativePath: document.relativePath
             }
           },
-          activeTabsetId,
+          targetTabsetId,
           FlexLayout.DockLocation.CENTER,
           -1,
           !preserveFocus
