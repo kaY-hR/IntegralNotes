@@ -269,6 +269,8 @@ function createLayoutModel(): FlexLayout.Model {
   const model = FlexLayout.Model.fromJson({
     global: {
       splitterSize: 6,
+      tabEnablePopout: true,
+      tabEnablePopoutIcon: true,
       tabEnableRename: false,
       tabSetEnableDeleteWhenEmpty: true,
       tabSetEnableMaximize: true,
@@ -1912,6 +1914,7 @@ export function App(): JSX.Element {
           type: "tab",
           id: tabId,
           component: "editor",
+          enableWindowReMount: true,
           name: toolPlugin.tabTitle,
           config: {
             kind: "workspace-tool",
@@ -2532,6 +2535,7 @@ export function App(): JSX.Element {
             type: "tab",
             id: tabId,
             component: "editor",
+            enableWindowReMount: true,
             name: nextTab.name,
             config: {
               relativePath: document.relativePath
@@ -4479,6 +4483,10 @@ export function App(): JSX.Element {
             model={model}
             onAction={handleLayoutAction}
             onModelChange={handleLayoutModelChange}
+            popoutClassName="workspace__layout-popout"
+            popoutURL="popout.html"
+            popoutWindowName="IntegralNotes"
+            supportsPopout={true}
             onTabSetPlaceHolder={() => (
               <div className="layout-placeholder">
                 <p className="layout-placeholder__eyebrow">Editor</p>
