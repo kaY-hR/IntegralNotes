@@ -1,5 +1,6 @@
 import {
   type ChangeEvent,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useEffect,
@@ -7,6 +8,7 @@ import {
 } from "react";
 
 interface RawMarkdownEditorProps {
+  editorStyle?: CSSProperties;
   isActive: boolean;
   onChange: (markdown: string) => void;
   toolbar?: ReactNode;
@@ -14,6 +16,7 @@ interface RawMarkdownEditorProps {
 }
 
 export function RawMarkdownEditor({
+  editorStyle,
   isActive,
   onChange,
   toolbar,
@@ -70,7 +73,7 @@ export function RawMarkdownEditor({
   };
 
   return (
-    <div className="editor-shell">
+    <div className="editor-shell" style={editorStyle}>
       {toolbar ? <div className="editor-toolbar">{toolbar}</div> : null}
       <div className="editor-surface editor-surface--raw">
         <textarea

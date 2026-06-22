@@ -15,6 +15,7 @@ import {
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { insert, replaceAll } from "@milkdown/kit/utils";
 import {
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -76,6 +77,7 @@ import { installWorkspaceEmbedFeature } from "./workspaceEmbedFeature";
 
 interface MilkdownEditorProps {
   analysisResultDirectory?: string | null;
+  editorStyle?: CSSProperties;
   focusedBlockId?: string | null;
   initialValue: string;
   isActive: boolean;
@@ -207,6 +209,7 @@ const LINK_PICKER_OUT_OF_RANGE_HOP = LINK_PICKER_GRAPH_MAX_HOPS + 1;
 
 export function MilkdownEditor({
   analysisResultDirectory,
+  editorStyle,
   focusedBlockId,
   initialValue,
   isActive,
@@ -2218,7 +2221,7 @@ export function MilkdownEditor({
     : [];
 
   return (
-    <div className="editor-shell">
+    <div className="editor-shell" style={editorStyle}>
       {toolbar ? <div className="editor-toolbar">{toolbar}</div> : null}
       <div
         className="editor-surface"

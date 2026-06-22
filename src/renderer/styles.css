@@ -1215,10 +1215,36 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   background: #fafbfd;
+}
+
+.editor-width-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  color: var(--text-2);
+  font-size: 0.72rem;
+}
+
+.editor-width-control__label,
+.editor-width-control__value {
+  white-space: nowrap;
+}
+
+.editor-width-control__slider {
+  width: 160px;
+  min-width: 120px;
+  accent-color: var(--accent);
+}
+
+.editor-width-control__value {
+  min-width: 48px;
+  text-align: right;
 }
 
 .editor-mode-toggle {
@@ -1244,7 +1270,9 @@ textarea:focus-visible {
 }
 
 .editor-surface .milkdown .editor {
-  max-width: 980px;
+  box-sizing: border-box;
+  width: min(var(--markdown-editor-width, 980px), 100%);
+  max-width: 100%;
   min-height: calc(100vh - 230px);
   margin: 0 auto;
   padding: 56px 72px;
@@ -1279,7 +1307,9 @@ textarea:focus-visible {
 
 .raw-markdown-editor {
   display: block;
-  width: min(980px, 100%);
+  box-sizing: border-box;
+  width: min(var(--markdown-editor-width, 980px), 100%);
+  max-width: 100%;
   min-height: calc(100vh - 230px);
   margin: 0 auto;
   padding: 56px 72px;
