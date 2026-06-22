@@ -1271,8 +1271,7 @@ textarea:focus-visible {
 
 .editor-surface .milkdown .editor {
   box-sizing: border-box;
-  width: min(var(--markdown-editor-width, 980px), 100%);
-  max-width: 100%;
+  width: var(--markdown-editor-width, 980px);
   min-height: calc(100vh - 230px);
   margin: 0 auto;
   padding: 56px 72px;
@@ -1308,8 +1307,7 @@ textarea:focus-visible {
 .raw-markdown-editor {
   display: block;
   box-sizing: border-box;
-  width: min(var(--markdown-editor-width, 980px), 100%);
-  max-width: 100%;
+  width: var(--markdown-editor-width, 980px);
   min-height: calc(100vh - 230px);
   margin: 0 auto;
   padding: 56px 72px;
