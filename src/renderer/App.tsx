@@ -2629,9 +2629,7 @@ export function App(): JSX.Element {
         [relativePath]: nextTab
       }));
 
-      const targetTabsetId = isMarkdownTab(nextTab)
-        ? findPrimaryTabSetId(model)
-        : findActiveTabSetId(model);
+      const targetTabsetId = findPrimaryTabSetId(model);
 
       model.doAction(
         FlexLayout.Actions.addNode(
