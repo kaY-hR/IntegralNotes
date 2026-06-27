@@ -963,21 +963,53 @@ function findSelectedTabId(model: FlexLayout.Model): string | undefined {
 }
 
 function findPrimaryTabSetId(model: FlexLayout.Model): string {
-  const mainTabset = model.getNodeById(MAIN_TABSET_ID);
+  let leftmostTabSet:
+    | {
+        id: string;
+        x: number;
+        y: number;
+      }
+    | undefined;
 
-  if (mainTabset?.getType() === "tabset") {
-    return mainTabset.getId();
-  }
+  model.visitWindowNodes(FlexLayout.Model.MAIN_WINDOW_ID, (node) => {
+    if (node.getType() !== "tabset") {
+      return;
+    }
 
-  let firstTabSetId: string | undefined;
+    const rect = node.getRect();
 
-  model.visitNodes((node) => {
-    if (!firstTabSetId && node.getType() === "tabset") {
-      firstTabSetId = node.getId();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+
+    if (
+      !leftmostTabSet ||
+      rect.x < leftmostTabSet.x ||
+      (rect.x === leftmostTabSet.x && rect.y < leftmostTabSet.y)
+    ) {
+      leftmostTabSet = {
+        id: node.getId(),
+        x: rect.x,
+        y: rect.y
+      };
     }
   });
 
-  return firstTabSetId ?? MAIN_TABSET_ID;
+  if (leftmostTabSet) {
+    return leftmostTabSet.id;
+  }
+
+  try {
+    const firstTabSet = model.getFirstTabSet(model.getRoot(FlexLayout.Model.MAIN_WINDOW_ID));
+
+    if (firstTabSet) {
+      return firstTabSet.getId();
+    }
+  } catch {
+    // Fall through to the stable startup tabset id while the layout is still initializing.
+  }
+
+  return MAIN_TABSET_ID;
 }
 
 function findActiveTabSetId(model: FlexLayout.Model): string {
