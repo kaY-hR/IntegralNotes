@@ -1,5 +1,6 @@
 import * as FlexLayout from "flexlayout-react";
 import {
+  type CSSProperties,
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -172,6 +173,11 @@ const MAIN_TABSET_ID = "editor-main";
 const BUILTIN_EXPLORER_SIDEBAR_VIEW_ID = "builtin:explorer";
 const BUILTIN_SEARCH_SIDEBAR_VIEW_ID = "builtin:search";
 const WORKSPACE_TOOL_TAB_ID_PREFIX = "workspace-tool::";
+const MARKDOWN_EDITOR_WIDTH_STORAGE_KEY = "integralnotes.markdownEditorWidth";
+const DEFAULT_MARKDOWN_EDITOR_WIDTH = 980;
+const MIN_MARKDOWN_EDITOR_WIDTH = 560;
+const MAX_MARKDOWN_EDITOR_WIDTH = 1360;
+const MARKDOWN_EDITOR_WIDTH_STEP = 20;
 const NEW_FILE_ICON_URL = new URL("./resources/ファイル追加.png", import.meta.url).href;
 const NEW_FOLDER_ICON_URL = new URL("./resources/フォルダアイコン15.png", import.meta.url).href;
 const TREE_DRAG_MIME = "application/x-integralnotes-workspace-selection";
@@ -265,10 +271,37 @@ function createDefaultSearchSidebarState(): SearchSidebarState {
   };
 }
 
+function clampMarkdownEditorWidth(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_MARKDOWN_EDITOR_WIDTH;
+  }
+
+  const stepped = Math.round(value / MARKDOWN_EDITOR_WIDTH_STEP) * MARKDOWN_EDITOR_WIDTH_STEP;
+  return Math.min(MAX_MARKDOWN_EDITOR_WIDTH, Math.max(MIN_MARKDOWN_EDITOR_WIDTH, stepped));
+}
+
+function readStoredMarkdownEditorWidth(): number {
+  try {
+    return clampMarkdownEditorWidth(
+      Number(window.localStorage.getItem(MARKDOWN_EDITOR_WIDTH_STORAGE_KEY))
+    );
+  } catch {
+    return DEFAULT_MARKDOWN_EDITOR_WIDTH;
+  }
+}
+
+function toMarkdownEditorWidthStyle(width: number): CSSProperties {
+  return {
+    "--markdown-editor-width": `${clampMarkdownEditorWidth(width)}px`
+  } as CSSProperties;
+}
+
 function createLayoutModel(): FlexLayout.Model {
   const model = FlexLayout.Model.fromJson({
     global: {
       splitterSize: 6,
+      tabEnablePopout: true,
+      tabEnablePopoutIcon: true,
       tabEnableRename: false,
       tabSetEnableDeleteWhenEmpty: true,
       tabSetEnableMaximize: true,
@@ -929,6 +962,60 @@ function findSelectedTabId(model: FlexLayout.Model): string | undefined {
   return selectedTabId;
 }
 
+function findPrimaryTabSetId(model: FlexLayout.Model): string {
+  let leftmostTabSet:
+    | {
+        id: string;
+        x: number;
+        y: number;
+      }
+    | undefined;
+
+  model.visitWindowNodes(FlexLayout.Model.MAIN_WINDOW_ID, (node) => {
+    if (node.getType() !== "tabset") {
+      return;
+    }
+
+    const rect = node.getRect();
+
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+
+    if (
+      !leftmostTabSet ||
+      rect.x < leftmostTabSet.x ||
+      (rect.x === leftmostTabSet.x && rect.y < leftmostTabSet.y)
+    ) {
+      leftmostTabSet = {
+        id: node.getId(),
+        x: rect.x,
+        y: rect.y
+      };
+    }
+  });
+
+  if (leftmostTabSet) {
+    return leftmostTabSet.id;
+  }
+
+  try {
+    const firstTabSet = model.getFirstTabSet(model.getRoot(FlexLayout.Model.MAIN_WINDOW_ID));
+
+    if (firstTabSet) {
+      return firstTabSet.getId();
+    }
+  } catch {
+    // Fall through to the stable startup tabset id while the layout is still initializing.
+  }
+
+  return MAIN_TABSET_ID;
+}
+
+function findActiveTabSetId(model: FlexLayout.Model): string {
+  return model.getActiveTabset()?.getId() ?? findPrimaryTabSetId(model);
+}
+
 function findAdjacentLayoutTabId(
   model: FlexLayout.Model,
   selectedTabId: string | undefined,
@@ -1172,6 +1259,7 @@ export function App(): JSX.Element {
   const [hostCommandDialog, setHostCommandDialog] = useState<HostCommandDialogState | null>(null);
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginDefinition[]>([]);
   const [pluginCatalogRevision, setPluginCatalogRevision] = useState(0);
+  const [markdownEditorWidth, setMarkdownEditorWidth] = useState(readStoredMarkdownEditorWidth);
   const [model] = useState(() => createLayoutModel());
   const openTabsRef = useRef(openTabs);
   const pendingTabCloseConfirmationRef = useRef<Set<string>>(new Set());
@@ -1188,6 +1276,10 @@ export function App(): JSX.Element {
   const selectedTabPath = selectedTabId ? toRelativePathFromTabId(selectedTabId) : undefined;
   const activeTab = selectedTabPath ? openTabs[selectedTabPath] : undefined;
   const activeWorkspaceContextPath = selectedTabPath ?? lastFocusedWorkspaceTabPath;
+  const markdownEditorWidthStyle = useMemo(
+    () => toMarkdownEditorWidthStyle(markdownEditorWidth),
+    [markdownEditorWidth]
+  );
   const activeTrackingIssue = trackingDialogDismissed ? null : (trackingIssues[0] ?? null);
   const hasBlockingDialog =
     activeTrackingIssue !== null ||
@@ -1203,6 +1295,17 @@ export function App(): JSX.Element {
   useEffect(() => {
     openTabsRef.current = openTabs;
   }, [openTabs]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        MARKDOWN_EDITOR_WIDTH_STORAGE_KEY,
+        String(markdownEditorWidth)
+      );
+    } catch {
+      // localStorage persistence is a convenience; rendering should continue without it.
+    }
+  }, [markdownEditorWidth]);
 
   const confirmDiscardDirtyTabs = async (
     dirtyPaths: string[],
@@ -1903,8 +2006,10 @@ export function App(): JSX.Element {
       return;
     }
 
-    const activeTabsetId =
-      model.getActiveTabset()?.getId() ?? model.getNodeById(MAIN_TABSET_ID)?.getId() ?? MAIN_TABSET_ID;
+    const targetTabsetId =
+      toolPlugin.id === "builtin:ai-chat" ? findPrimaryTabSetId(model) : findActiveTabSetId(model);
+    const dockLocation =
+      toolPlugin.id === "builtin:ai-chat" ? FlexLayout.DockLocation.RIGHT : FlexLayout.DockLocation.CENTER;
 
     model.doAction(
       FlexLayout.Actions.addNode(
@@ -1912,14 +2017,15 @@ export function App(): JSX.Element {
           type: "tab",
           id: tabId,
           component: "editor",
+          enableWindowReMount: true,
           name: toolPlugin.tabTitle,
           config: {
             kind: "workspace-tool",
             toolId: toolPlugin.id
           }
         },
-        activeTabsetId,
-        FlexLayout.DockLocation.CENTER,
+        targetTabsetId,
+        dockLocation,
         -1,
         true
       )
@@ -2523,8 +2629,7 @@ export function App(): JSX.Element {
         [relativePath]: nextTab
       }));
 
-      const activeTabsetId =
-        model.getActiveTabset()?.getId() ?? model.getNodeById(MAIN_TABSET_ID)?.getId() ?? MAIN_TABSET_ID;
+      const targetTabsetId = findPrimaryTabSetId(model);
 
       model.doAction(
         FlexLayout.Actions.addNode(
@@ -2532,12 +2637,13 @@ export function App(): JSX.Element {
             type: "tab",
             id: tabId,
             component: "editor",
+            enableWindowReMount: true,
             name: nextTab.name,
             config: {
               relativePath: document.relativePath
             }
           },
-          activeTabsetId,
+          targetTabsetId,
           FlexLayout.DockLocation.CENTER,
           -1,
           !preserveFocus
@@ -3837,6 +3943,24 @@ export function App(): JSX.Element {
       const managedDataTarget = findManagedDataTargetForPath(assetCatalog, relativePath);
       const editorToolbar = (
         <>
+          <label className="editor-width-control">
+            <span className="editor-width-control__label">幅</span>
+            <input
+              aria-label="Markdown 本文幅"
+              className="editor-width-control__slider"
+              max={MAX_MARKDOWN_EDITOR_WIDTH}
+              min={MIN_MARKDOWN_EDITOR_WIDTH}
+              onChange={(event) => {
+                setMarkdownEditorWidth(clampMarkdownEditorWidth(Number(event.target.value)));
+              }}
+              step={MARKDOWN_EDITOR_WIDTH_STEP}
+              type="range"
+              value={markdownEditorWidth}
+            />
+            <output className="editor-width-control__value">
+              {markdownEditorWidth}px
+            </output>
+          </label>
           {managedDataTarget ? (
             <button
               className="button button--note button--xs"
@@ -3872,6 +3996,7 @@ export function App(): JSX.Element {
       if (tab.editorMode === "text") {
         return (
           <RawMarkdownEditor
+            editorStyle={markdownEditorWidthStyle}
             isActive={selectedTabPath === relativePath}
             onChange={(markdown) => {
               updateTabContent(relativePath, markdown);
@@ -3887,6 +4012,7 @@ export function App(): JSX.Element {
           focusedBlockId={pendingFocusedBlockByPath[relativePath] ?? null}
           initialValue={tab.content}
           isActive={selectedTabPath === relativePath}
+          editorStyle={markdownEditorWidthStyle}
           key={`${relativePath}:${tab.editorMode}:${pluginCatalogRevision}`}
           analysisResultDirectory={appSettings?.analysisResultDirectory ?? null}
           linkPickerRanking={appSettings?.linkPickerRanking ?? DEFAULT_LINK_PICKER_RANKING}
@@ -4485,6 +4611,10 @@ export function App(): JSX.Element {
             model={model}
             onAction={handleLayoutAction}
             onModelChange={handleLayoutModelChange}
+            popoutClassName="workspace__layout-popout"
+            popoutURL="popout.html"
+            popoutWindowName="IntegralNotes"
+            supportsPopout={true}
             onTabSetPlaceHolder={() => (
               <div className="layout-placeholder">
                 <p className="layout-placeholder__eyebrow">Editor</p>

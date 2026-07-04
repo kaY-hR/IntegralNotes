@@ -691,6 +691,48 @@ function registerRendererDiagnostics(window: BrowserWindow): void {
   });
 }
 
+function isAllowedPopoutUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+
+    if (parsed.protocol === "file:") {
+      return path.basename(decodeURIComponent(parsed.pathname)) === "popout.html";
+    }
+
+    if (!process.env.VITE_DEV_SERVER_URL) {
+      return false;
+    }
+
+    const devServerUrl = new URL(process.env.VITE_DEV_SERVER_URL);
+    return parsed.origin === devServerUrl.origin && parsed.pathname.endsWith("/popout.html");
+  } catch {
+    return false;
+  }
+}
+
+function registerPopoutWindowHandler(window: BrowserWindow): void {
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (!isAllowedPopoutUrl(url)) {
+      return { action: "deny" };
+    }
+
+    return {
+      action: "allow",
+      overrideBrowserWindowOptions: {
+        backgroundColor: "#edf0f3",
+        minHeight: 520,
+        minWidth: 720,
+        title: "IntegralNotes Popout",
+        webPreferences: {
+          preload: path.join(__dirname, "preload.js"),
+          contextIsolation: true,
+          nodeIntegration: false
+        }
+      }
+    };
+  });
+}
+
 async function createMainWindow(): Promise<void> {
   closingAfterUnsavedConfirmation = false;
   closeConfirmationPending = false;
@@ -710,6 +752,7 @@ async function createMainWindow(): Promise<void> {
   registerWindowZoomHandlers(mainWindow);
   registerDevelopmentShortcuts(mainWindow);
   registerRendererDiagnostics(mainWindow);
+  registerPopoutWindowHandler(mainWindow);
   registerUnsavedChangesCloseHandler(mainWindow);
   mainWindow.removeMenu();
 
