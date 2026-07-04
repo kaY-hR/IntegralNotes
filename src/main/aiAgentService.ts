@@ -94,6 +94,13 @@ const SKIPPED_WORKSPACE_DIRECTORIES = new Set([
 ]);
 const TOOL_LOOP_MAX_STEPS = 50;
 const CLAUDE_AGENT_SDK_MAX_TURNS_PER_STEP = 100;
+const EXTERNAL_SDK_PROMPT_CHAR_BUDGET = 850_000;
+const EXTERNAL_SDK_TRANSCRIPT_CHAR_BUDGET = 220_000;
+const EXTERNAL_SDK_TRANSCRIPT_ENTRY_CHAR_BUDGET = 36_000;
+const EXTERNAL_SDK_TOOL_RESULTS_CHAR_BUDGET = 80_000;
+const EXTERNAL_SDK_TOOL_STRING_CHAR_BUDGET = 8_000;
+const EXTERNAL_SDK_TOOL_ARRAY_ITEM_BUDGET = 20;
+const EXTERNAL_SDK_TOOL_OBJECT_KEY_BUDGET = 60;
 const WORKSPACE_MOUNT_PATH = "/workspace";
 const MODEL_IMAGE_THUMBNAIL_MAX_EDGE = 512;
 const MODEL_IMAGE_THUMBNAIL_MAX_BYTES = 120_000;
@@ -1114,8 +1121,8 @@ function buildExternalSdkPrompt({
 }): string {
   const providerLabel =
     runtime.mode === "claude-agent-sdk" ? "Claude Agent SDK" : "Codex SDK";
-
-  return [
+  const toolSpecsText = JSON.stringify(compactExternalSdkToolSpecs(toolSpecs), null, 2);
+  const buildPrompt = (transcriptBudget: number): string => [
     "# IntegralNotes AI Chat Instructions",
     instructions.trim(),
     "",
@@ -1125,12 +1132,13 @@ function buildExternalSdkPrompt({
     "The SDK process working directory is intentionally isolated from the real workspace.",
     "If you need workspace inspection, file persistence, rendering, command execution, or insertion, request one of the IntegralNotes tools listed below through tool_calls.",
     "All real workspace reads, file writes, and host commands must go through IntegralNotes tools so the app can validate, persist, and ask for approval.",
+    "When a tool result contains `agentFeedback`, treat it as a correction instruction for your next tool call. Prefer retrying with corrected tool input when the task is still achievable; do not switch to a manual fallback only because one tool call returned a correctable error.",
     "",
     "# Available IntegralNotes Tools",
-    JSON.stringify(toolSpecs, null, 2),
+    toolSpecsText,
     "",
     "# Conversation Transcript",
-    formatExternalSdkTranscript(transcript),
+    formatExternalSdkTranscript(transcript, transcriptBudget),
     "",
     "# Response Contract",
     "Return exactly one JSON object matching the provided schema.",
@@ -1140,6 +1148,22 @@ function buildExternalSdkPrompt({
     "Each tool call must set `input_json` to a JSON object string matching that tool schema, for example \"{\\\"path\\\":\\\"README.md\\\"}\".",
     "Do not wrap the JSON in Markdown fences."
   ].join("\n");
+
+  let prompt = buildPrompt(EXTERNAL_SDK_TRANSCRIPT_CHAR_BUDGET);
+
+  if (prompt.length <= EXTERNAL_SDK_PROMPT_CHAR_BUDGET) {
+    return prompt;
+  }
+
+  const overflow = prompt.length - EXTERNAL_SDK_PROMPT_CHAR_BUDGET;
+  const nextBudget = Math.max(24_000, EXTERNAL_SDK_TRANSCRIPT_CHAR_BUDGET - overflow - 8_000);
+  prompt = buildPrompt(nextBudget);
+
+  if (prompt.length <= EXTERNAL_SDK_PROMPT_CHAR_BUDGET) {
+    return prompt;
+  }
+
+  return truncateExternalSdkText(prompt, EXTERNAL_SDK_PROMPT_CHAR_BUDGET);
 }
 
 function modelMessagesToExternalTranscript(messages: readonly ModelMessage[]): ExternalSdkTranscriptEntry[] {
@@ -1174,35 +1198,74 @@ function modelMessageContentToText(content: unknown): string {
     .join("\n");
 }
 
-function formatExternalSdkTranscript(transcript: readonly ExternalSdkTranscriptEntry[]): string {
+function formatExternalSdkTranscript(
+  transcript: readonly ExternalSdkTranscriptEntry[],
+  maxChars: number = EXTERNAL_SDK_TRANSCRIPT_CHAR_BUDGET
+): string {
   if (transcript.length === 0) {
     return "(empty)";
   }
 
-  return transcript
-    .map((entry, index) => {
-      const lines = [`## ${index + 1}. ${entry.role}`];
-      const text = entry.text.trim();
+  const entries: string[] = [];
+  let remainingChars = Math.max(1_000, maxChars);
+  let omittedCount = 0;
 
-      if (text.length > 0) {
-        lines.push(text);
-      }
+  for (let index = transcript.length - 1; index >= 0; index -= 1) {
+    const formattedEntry = formatExternalSdkTranscriptEntry(transcript[index]!, index, remainingChars);
+    const entryLength = formattedEntry.length + (entries.length > 0 ? 2 : 0);
 
-      if (entry.toolCalls && entry.toolCalls.length > 0) {
-        lines.push("");
-        lines.push("Requested tool calls:");
-        lines.push(JSON.stringify(entry.toolCalls, null, 2));
-      }
+    if (entryLength > remainingChars && entries.length > 0) {
+      omittedCount = index + 1;
+      break;
+    }
 
-      if (entry.toolResults && entry.toolResults.length > 0) {
-        lines.push("");
-        lines.push("Tool results:");
-        lines.push(formatExternalSdkToolResultsForTranscript(entry.toolResults));
-      }
+    entries.unshift(formattedEntry);
+    remainingChars -= Math.min(entryLength, remainingChars);
 
-      return lines.join("\n");
-    })
-    .join("\n\n");
+    if (remainingChars <= 0) {
+      omittedCount = index;
+      break;
+    }
+  }
+
+  if (omittedCount > 0) {
+    entries.unshift(
+      [
+        `## Earlier transcript omitted`,
+        `${omittedCount} older message(s) were omitted to stay within the external SDK input limit.`,
+        "Use workspace tools to re-read any omitted file evidence if needed."
+      ].join("\n")
+    );
+  }
+
+  return entries.join("\n\n");
+}
+
+function formatExternalSdkTranscriptEntry(
+  entry: ExternalSdkTranscriptEntry,
+  index: number,
+  maxChars: number
+): string {
+  const lines = [`## ${index + 1}. ${entry.role}`];
+  const text = entry.text.trim();
+
+  if (text.length > 0) {
+    lines.push(truncateExternalSdkText(text, EXTERNAL_SDK_TRANSCRIPT_ENTRY_CHAR_BUDGET));
+  }
+
+  if (entry.toolCalls && entry.toolCalls.length > 0) {
+    lines.push("");
+    lines.push("Requested tool calls:");
+    lines.push(truncateExternalSdkText(JSON.stringify(entry.toolCalls, null, 2), 12_000));
+  }
+
+  if (entry.toolResults && entry.toolResults.length > 0) {
+    lines.push("");
+    lines.push("Tool results:");
+    lines.push(formatExternalSdkToolResultsForTranscript(entry.toolResults));
+  }
+
+  return truncateExternalSdkText(lines.join("\n"), Math.max(1_000, maxChars));
 }
 
 async function executeExternalSdkToolCalls({
@@ -1235,7 +1298,11 @@ async function executeExternalSdkToolCalls({
     }
 
     try {
-      const parsedInput = parseExternalSdkToolInput(toolDefinition.inputSchema, toolCall.input);
+      const parsedInput = parseExternalSdkToolInput(
+        toolCall.name,
+        toolDefinition.inputSchema,
+        toolCall.input
+      );
       const output = await toolDefinition.execute(parsedInput, {
         toolCallId: `external-sdk-${stepNumber}-${index + 1}`,
         toolName: toolCall.name
@@ -1260,9 +1327,15 @@ async function executeExternalSdkToolCalls({
   return results;
 }
 
-function parseExternalSdkToolInput(inputSchema: unknown, input: unknown): unknown {
+function parseExternalSdkToolInput(
+  toolName: string,
+  inputSchema: unknown,
+  input: unknown
+): unknown {
+  const normalizedInput = normalizeExternalSdkToolInput(toolName, input);
+
   if (isRecord(inputSchema) && typeof inputSchema.safeParse === "function") {
-    const parsed = inputSchema.safeParse(input);
+    const parsed = inputSchema.safeParse(normalizedInput);
 
     if (!parsed.success) {
       throw new Error(`Tool input validation failed: ${String(parsed.error)}`);
@@ -1271,22 +1344,228 @@ function parseExternalSdkToolInput(inputSchema: unknown, input: unknown): unknow
     return parsed.data;
   }
 
-  return input;
+  return normalizedInput;
+}
+
+function normalizeExternalSdkToolInput(toolName: string, input: unknown): unknown {
+  if (toolName !== "skill" || !isRecord(input) || typeof input.skillName === "string") {
+    return input;
+  }
+
+  const skillName = ["skill", "name", "id"]
+    .map((key) => input[key])
+    .find((value): value is string => typeof value === "string" && value.trim().length > 0);
+
+  return skillName ? { ...input, skillName } : input;
 }
 
 function formatExternalSdkToolResultsForTranscript(
   toolResults: readonly ExternalSdkToolResult[]
 ): string {
+  const detailedResults = toolResults.map((result) => ({
+    agentFeedback: buildExternalSdkToolAgentFeedback(result),
+    input: compactExternalSdkToolValue(result.input),
+    output: compactExternalSdkToolValue(result.output),
+    status: result.status,
+    toolName: result.toolName
+  }));
+  const detailedText = JSON.stringify(detailedResults, null, 2);
+
+  if (detailedText.length <= EXTERNAL_SDK_TOOL_RESULTS_CHAR_BUDGET) {
+    return detailedText;
+  }
+
   return JSON.stringify(
-    toolResults.map((result) => ({
-      input: result.input,
-      output: result.output,
-      status: result.status,
-      toolName: result.toolName
-    })),
+    {
+      note: "Tool results were compacted to fit the external SDK input limit. Use the listed agentFeedback and summaries to decide the next tool call. Re-read files with tools when full content is needed.",
+      results: toolResults.map((result) => ({
+        agentFeedback: buildExternalSdkToolAgentFeedback(result),
+        inputSummary: summarizeToolInput(result.toolName, result.input),
+        outputSummary: summarizeToolOutput(result.toolName, result.output),
+        status: result.status,
+        toolName: result.toolName
+      }))
+    },
     null,
     2
   );
+}
+
+function compactExternalSdkToolSpecs(
+  toolSpecs: readonly ExternalSdkToolSpec[]
+): ExternalSdkToolSpec[] {
+  return toolSpecs.map((spec) => ({
+    ...spec,
+    description: truncateExternalSdkText(spec.description, 8_000),
+    inputSchema: compactExternalSdkToolValue(spec.inputSchema, 0) as Record<string, unknown>
+  }));
+}
+
+function compactExternalSdkToolValue(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") {
+    return truncateExternalSdkText(value, EXTERNAL_SDK_TOOL_STRING_CHAR_BUDGET);
+  }
+
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    const items = value
+      .slice(0, EXTERNAL_SDK_TOOL_ARRAY_ITEM_BUDGET)
+      .map((item) => compactExternalSdkToolValue(item, depth + 1));
+
+    if (value.length > EXTERNAL_SDK_TOOL_ARRAY_ITEM_BUDGET) {
+      items.push({ omittedItems: value.length - EXTERNAL_SDK_TOOL_ARRAY_ITEM_BUDGET });
+    }
+
+    return items;
+  }
+
+  if (depth >= 6) {
+    return "[nested object omitted]";
+  }
+
+  const compacted: Record<string, unknown> = {};
+  const entries = Object.entries(value as Record<string, unknown>);
+
+  for (const [index, [key, propertyValue]] of entries.entries()) {
+    if (index >= EXTERNAL_SDK_TOOL_OBJECT_KEY_BUDGET) {
+      compacted.omittedKeys = entries.length - EXTERNAL_SDK_TOOL_OBJECT_KEY_BUDGET;
+      break;
+    }
+
+    if (isExternalSdkLargePayloadKey(key)) {
+      compacted[key] = describeExternalSdkOmittedPayload(propertyValue);
+      continue;
+    }
+
+    compacted[key] = compactExternalSdkToolValue(propertyValue, depth + 1);
+  }
+
+  return compacted;
+}
+
+function isExternalSdkLargePayloadKey(key: string): boolean {
+  return /^(?:base64Data|dataUrl|image|imageData|content|data|stdout|stderr)$/iu.test(key);
+}
+
+function describeExternalSdkOmittedPayload(value: unknown): string {
+  if (typeof value === "string") {
+    return `[omitted ${value.length} chars; call a workspace read/render tool again if full content is needed]`;
+  }
+
+  if (Array.isArray(value)) {
+    return `[omitted array with ${value.length} item(s)]`;
+  }
+
+  return "[omitted large payload]";
+}
+
+function truncateExternalSdkText(value: string, maxChars: number): string {
+  if (value.length <= maxChars) {
+    return value;
+  }
+
+  const omission = `\n...[omitted ${value.length - maxChars} chars to fit external SDK input limit]...\n`;
+  const headLength = Math.max(0, Math.floor((maxChars - omission.length) * 0.6));
+  const tailLength = Math.max(0, maxChars - omission.length - headLength);
+
+  return `${value.slice(0, headLength)}${omission}${value.slice(value.length - tailLength)}`;
+}
+
+function buildExternalSdkToolAgentFeedback(result: ExternalSdkToolResult): string | undefined {
+  if (result.status !== "error") {
+    return undefined;
+  }
+
+  const outputError = getToolOutputErrorMessage(result.output);
+  const base = outputError ? `${result.toolName} failed: ${outputError}` : `${result.toolName} failed.`;
+
+  if (/Tool input validation failed/iu.test(outputError)) {
+    if (result.toolName === "skill") {
+      return [
+        base,
+        "Retry the skill tool with input_json exactly like {\"skillName\":\"gradient-optimization\"}.",
+        "Do not use skill/name/id as the top-level key for the skill tool."
+      ].join(" ");
+    }
+
+    return [
+      base,
+      "Read the tool schema in Available IntegralNotes Tools, correct input_json, and retry before using a manual fallback."
+    ].join(" ");
+  }
+
+  if (result.toolName === "resolveManagedDataById" && /Managed data was not found for ID:/iu.test(outputError)) {
+    return [
+      base,
+      "Managed data IDs are metadata IDs stored in itg-notes in/out fields or returned by tools, normally FL-xxxxxxxx for files or DTS-xxxxxxxx for datasets.",
+      "A visible folder, display name, or file path is not necessarily the managed data ID even if it looks like DTS-xxxxxxxx.",
+      "If the value came from a path or report folder, retry with resolveManagedDataByPath using a workspace path such as <folder>/<folder>.idts, or inspect the file directly with readWorkspaceFile/renderWorkspaceDocument."
+    ].join(" ");
+  }
+
+  if (result.toolName === "resolveManagedDataByPath" && /Managed data was not found for path:/iu.test(outputError)) {
+    return [
+      base,
+      "Verify the workspace-relative path from the note, dataset metadata, or file tree, then retry with the current path.",
+      "For generated dataset reports, useful paths often look like <dataset-folder>/<dataset-folder>.idts or <dataset-folder>/00_report.html."
+    ].join(" ");
+  }
+
+  if (
+    (result.toolName === "readWorkspaceFile" || result.toolName === "renderWorkspaceDocument") &&
+    /(not found|ENOENT|no such file)/iu.test(outputError)
+  ) {
+    return [
+      base,
+      "The requested workspace path is missing or stale.",
+      "Search/list the workspace or resolve the relevant managed data ID to get the current path, then retry with the current file path."
+    ].join(" ");
+  }
+
+  if (result.toolName === "appendIntegralBlockToNote" || result.toolName === "writeWorkspaceFile") {
+    const validationMessage = getStringProperty(result.output, "validationMessage");
+
+    if (validationMessage) {
+      return [
+        `${result.toolName} validation failed: ${validationMessage}`,
+        "Revise the Markdown/YAML according to the validation issue and retry the same persistence tool before falling back."
+      ].join(" ");
+    }
+  }
+
+  if (result.toolName === "runAnalysisBlock") {
+    const errorMessage = getStringProperty(result.output, "errorMessage");
+    const summary = getStringProperty(result.output, "summary");
+    const logLines = isRecord(result.output) && Array.isArray(result.output.logLines)
+      ? result.output.logLines.filter((line): line is string => typeof line === "string")
+      : [];
+    const detail = [errorMessage, summary, ...logLines.slice(0, 3)]
+      .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      .join(" ");
+
+    return [
+      detail ? `runAnalysisBlock failed: ${detail}` : base,
+      "Use the returned error/log details to decide whether to adjust the block, inspect generated logs, or run a new block. Do not rerun an executed block; create a new block when needed."
+    ].join(" ");
+  }
+
+  return `${base} Use the error text to correct the next tool call when possible before using a manual fallback.`;
+}
+
+function getToolOutputErrorMessage(output: unknown): string {
+  return getStringProperty(output, "error") ?? "";
+}
+
+function getStringProperty(value: unknown, key: string): string | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+
+  const property = value[key];
+  return typeof property === "string" && property.trim().length > 0 ? property.trim() : undefined;
 }
 
 function buildAgentInstructions(
@@ -1884,7 +2163,7 @@ function createPersistentWorkspaceTools(
   const tools: ToolSet = {
     resolveManagedDataByPath: tool({
       description:
-        "Resolve a workspace path to the managed data ID and metadata used by IntegralNotes. Use this before writing itg-notes block inputs from paths.",
+        "Resolve a workspace path to the managed data ID and metadata used by IntegralNotes. Use this before writing itg-notes block inputs from paths. For visible output folders or files such as DTS-xxxx/00_report.html or DTS-xxxx/DTS-xxxx.idts, use this path-based tool instead of resolveManagedDataById.",
       inputSchema: z.object({
         path: z.string().min(1)
       }),
@@ -1906,7 +2185,7 @@ function createPersistentWorkspaceTools(
     }),
     resolveManagedDataById: tool({
       description:
-        "Resolve an IntegralNotes managed data ID to its current workspace path and metadata. Use this when reading executed itg-notes block inputs or outputs.",
+        "Resolve an IntegralNotes managed data ID to its current workspace path and metadata. Use this only for IDs stored in itg-notes inputs/outputs or returned by tools, such as DTS-88E00F4B or FL-12345678. Do not pass visible folder names or file paths; use resolveManagedDataByPath for those.",
       inputSchema: z.object({
         id: z.string().min(1)
       }),

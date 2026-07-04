@@ -3,6 +3,7 @@ import path from "node:path";
 
 const DEFAULT_SYNC_SETTING_XML_PATH =
   "C:\\ProgramData\\Shimadzu\\LabSolutionsSync\\Setting\\Setting.xml";
+const SYNC_SETTING_XML_PATH_ENV_NAME = "LabSolSyncSettingPath";
 const BATCH_OUTPUT_FILENAME = "test.txt";
 const METHOD_OUTPUT_FILENAME = "method-template.lcm";
 const LEGACY_METHOD_OUTPUT_FILENAME = "test.lcm";
@@ -188,11 +189,15 @@ function resolveMeasurementSettings(request: ShimadzuLcMeasurementRequest): Meas
     methodTemplatePath,
     pollingIntervalSeconds: readInteger(params["polling-interval-seconds"]) ?? 5,
     syncSettingXmlPath:
-      readNonEmptyString(params["sync-setting-xml-path"]) ?? DEFAULT_SYNC_SETTING_XML_PATH,
+      readNonEmptyString(params["sync-setting-xml-path"]) ?? resolveDefaultSyncSettingXmlPath(),
     timeoutSeconds: Math.max(readInteger(params["timeout-seconds"]) ?? DEFAULT_TIMEOUT_SECONDS, 0),
     washConcentration: clamp(readNumber(params["wash-concentration"]) ?? 95, 0, 100),
     washTimeMinutes: readPositiveNumber(params["wash-time-minutes"]) ?? 0
   };
+}
+
+function resolveDefaultSyncSettingXmlPath(): string {
+  return process.env[SYNC_SETTING_XML_PATH_ENV_NAME]?.trim() || DEFAULT_SYNC_SETTING_XML_PATH;
 }
 
 async function readSyncSettings(
