@@ -9,7 +9,7 @@ Codex などの外部 agent が IntegralNotes を自分で起動し、画面を�
 ## 起動
 
 ```powershell
-node C:\Users\shimadzu\Desktop\_Root\10_Integral\IntegralNotes\mcp-server-impl\src\dev\integral-playwright-mcp.mjs
+node .\src\dev\integral-playwright-mcp.mjs
 ```
 
 Codex 側の MCP server 設定例:
@@ -20,7 +20,7 @@ Codex 側の MCP server 設定例:
     "integralnotes-playwright": {
       "command": "node",
       "args": [
-        "C:\\Users\\shimadzu\\Desktop\\_Root\\10_Integral\\IntegralNotes\\mcp-server-impl\\src\\dev\\integral-playwright-mcp.mjs"
+        "C:\\path\\to\\worktree\\src\\dev\\integral-playwright-mcp.mjs"
       ]
     }
   }
@@ -44,14 +44,15 @@ scripts\register-codex-playwright-mcp.bat
 登録 script は worktree root に `.integralnotes-dev.local.json` が無ければ自動作成する。この file は gitignore 対象で、通常の `npm run dev` と Playwright MCP の両方が読む。
 
 `npm run dev` / `npm run dev:renderer` も起動前に同じ local config を作成する。
+`<worktree-id>` は worktree の folder name と root path hash から作る safe name である。
 
 例:
 
 ```json
 {
   "devPort": 5524,
-  "playwrightArtifactDir": "C:\\tmp\\integralnotes-playwright-mcp\\mcp-server-impl-xxxxxxxx\\artifacts",
-  "playwrightUserDataDir": "C:\\tmp\\integralnotes-playwright-mcp\\mcp-server-impl-xxxxxxxx\\user-data"
+  "playwrightArtifactDir": "C:\\tmp\\integralnotes-playwright-mcp\\<worktree-id>\\artifacts",
+  "playwrightUserDataDir": "C:\\tmp\\integralnotes-playwright-mcp\\<worktree-id>\\user-data"
 }
 ```
 
@@ -78,7 +79,7 @@ scripts\unregister-codex-playwright-mcp.bat integralnotes-playwright-my-worktree
 登録 script は Codex に次の形の stdio server を登録する。
 
 ```powershell
-codex mcp add <name> -- node <worktree>\src\dev\integral-playwright-mcp.mjs
+codex mcp add <name> -- node C:\path\to\worktree\src\dev\integral-playwright-mcp.mjs
 ```
 
 port / userData は command line ではなく worktree local config から読む。

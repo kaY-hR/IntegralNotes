@@ -1,52 +1,34 @@
 # Python 汎用解析プラグイン
 
-## 目的
+## Source of truth
 
-`general-analysis` plugin の役割と、なぜこの plugin を用意するかを整理する。
+- `src/main/integralWorkspaceService.ts`
+- `src/main/packageService.ts`
+- `src/shared/integral.ts`
+- `src/shared/packages.ts`
+- `Notes/.integral-sdk/python/integral`
 
-## この plugin の位置づけ
+## 位置づけ
 
-`general-analysis` plugin は、
+`general-analysis` は workspace の Python callable を IntegralNotes block として扱う built-in plugin である。
+block schema 自体は特例にせず、`plugin = "general-analysis"` と `block-type = "relative/path.py:function"` を使う。
 
-- 共通 block schema を使う
-- workspace の `.py` を走査する
-- decorator 付き関数を Python block として扱う
+## Callable source
 
-ための汎用 plugin である。
+現行実装が候補に出す Python callable は次の 3 種類である。
 
-## Python Callable
+1. workspace 内の visible `.py`
+2. package `exports.pythonBlocks` に載った callable
+3. IntegralNotes global script stock の callable
 
-`general-analysis` plugin が扱う解析は、workspace 内の `.py` file に定義された decorator 付き関数である。
+実行時 source of truth は workspace 内の `.py` である。
+package / global script stock は stock / template として扱い、使うときに workspace へ copy する。
 
-### canonical ID
+## Discovery
 
-各 callable は
+discovery は `@integral_block(...)` の直後に `def function_name(` が続く形を scan する。
 
-- `relative/path.py:function`
-
-を canonical な block-type とする。
-
-### decorator 例
-
-```python
-from integral import integral_block
-
-@integral_block(
-    display_name="PCA",
-    description="CSV から PCA を計算する",
-    inputs=[
-        {"name": "samples", "extensions": [".csv"], "datatype": "demo/table-csv"}
-    ],
-    outputs=[
-        {"name": "score", "extension": ".csv", "datatype": "demo/pca-score-table"},
-        {"name": "report", "extension": ".html", "datatype": "demo/html-report"},
-    ],
-)
-def main(inputs, outputs, params):
-    ...
-```
-
-### decorator が持つ情報
+decorator から読む情報:
 
 - `display_name`
 - `description`
@@ -54,69 +36,64 @@ def main(inputs, outputs, params):
 - `outputs`
 - `params`
 
-`params` は user-editable parameter の schema を持つ。
-schema は Python literal の JSON Schema subset とし、root `{"type": "object", "properties": {...}}` を扱う。property type は `string / number / integer / boolean`、metadata は `title / description / default / enum / minimum / maximum` を扱う。
+slot は string shorthand と object form を扱う。
+`params` は Python literal の JSON Schema subset とし、TypeScript 側では `IntegralParamsSchema` に正規化する。
 
-## Discovery
+## Package / Global stock
 
-app は workspace を scan して callable 一覧を作る。
+package 由来 Python block:
 
-`>` popup の表示例:
+- global package stock: `%LocalAppData%/IntegralNotes/packages/{packageId}`
+- workspace import: `.packages/{packageId}`
+- manifest: `integral-package.json`
+- export: `exports.pythonBlocks = ["scripts/foo.py:main"]`
 
-- 主表示: `PCA`
-- 補助表示: `scripts/pca.py:main`
+選択または AI tool 経由で必要になった場合、app は package stock から workspace へ次を copy する。
 
-### 現行 scan 契約
+- `integral-package.json`
+- `scripts/`
+- `shared/`
 
-現行実装では、workspace 内 `.py` を再帰走査し、少なくとも次の形を regex ベースで検出する。
+copy しないもの:
 
-```python
-@integral_block(...)
-def main(...):
-    ...
+- `runtime-plugins/`
+- `skills/`
+
+Global script stock 由来 callable は、target path を `scripts/{relativePath}` として候補化する。
+未 import の候補を選択した場合、workspace `scripts/` 配下へ copy してから block を挿入する。
+
+## Block source
+
+canonical source:
+
+```itg-notes
+id: BLK-1F8E2D0A
+run: scripts/pca.py:main
+in:
+  samples: FL-7K2M9Q4D
+params:
+  n_components: 2
+out:
+  report: /analysis-result/report_ABC.html
 ```
 
-つまり MVP 時点では、
+package 由来:
 
-- decorator 名は `integral_block`
-- `@integral_block(...)` の直後に `def name(` が続く
+```itg-notes
+run: .packages/image-analysis-pack/scripts/detect_cells.py:main
+```
 
-という形を前提にしている。
+## Execution payload
 
-object form の slot 定義を読む必要があるため、discovery parser は string shorthand だけでなく dict literal も解釈できる必要がある。
-
-## Block Type
-
-Python block では
-
-- `plugin = "general-analysis"`
-- `block-type = "relative/path.py:function"`
-
-とする。
-
-## 実行
-
-### source of truth
-
-- workspace 上の `.py` file 自体を source of truth にする
-- `.py-scripts/` のような専用コピー領域は持たない
-- helper module や隣接 file も、通常の workspace file として扱う
-
-### analysis-args.json
-
-Python へ渡す実行情報は `analysis-args.json` にまとめる。
-
-最小例:
+実行時には `.store/.integral/runtime/{blockId}/analysis-args.json` を生成する。
 
 ```json
 {
   "inputs": {
-    "samples": "C:\\Workspace\\Data\\samples.csv",
-    "source": "C:\\Workspace\\Data\\source.idts"
+    "samples": "C:\\Workspace\\Data\\samples.csv"
   },
   "outputs": {
-    "score": "C:\\Workspace\\Results\\score.csv",
-    "bundle": "C:\\Workspace\\analysis-result\\PCA_202604301530_A1B"
+    "report": "C:\\Workspace\\analysis-result\\report_ABC.html"
   },
   "params": {
     "n_components": 2
@@ -124,34 +101,61 @@ Python へ渡す実行情報は `analysis-args.json` にまとめる。
 }
 ```
 
-### ルール
+Python runner は次を引数に受け取る。
 
-- `inputs` は絶対 path または `null`
-- `outputs` は絶対 path または `null`
-- note source 上の `in:` は managed data ID を正とし、実行時に current path へ解決する
-- 非 `.idts` input は ID から解決した current file path を渡す
-- `.idts` input は dataset ID から `.idts` manifest file path に resolve して渡す。Python script は SDK helper で member files や readable directory を得る
-- note source 上の `out:` は実行前 target path、実行後 output managed data ID とする
-- 非 `.idts` output は実行前 `out:` の target file path をそのまま渡す
-- `.idts` output は実行前 `out:` の output folder path を渡し、実行成功後に app がその folder 内へ `{folder名}.idts` manifest を作る
-- `params` は decorator schema に沿って正規化した note source の object を渡す
-- decorator schema に無い param、未対応型 param、schema 外 key は実行 payload から削除する
-- runner が `analysis-args.json` を読んだ上で target callable を `inputs`, `outputs`, `params` 引数で呼び出す
-- 実行成功後、app は output metadata を作成または更新し、block source の `out:` を生成された ID へ書き換える
+- callable script absolute path
+- function name
+- `analysis-args.json` path
+- workspace Python SDK import root
 
-## decorator の所在
+Python process の cwd は workspace root である。
 
-`from integral import integral_block` の decorator は、workspace template に含まれる Python SDK として定義する。
+## SDK
 
-定義場所:
+workspace には `.integral-sdk/python/integral/` が system-managed path として同期される。
+runner は `.integral-sdk/python` を import path に追加する。
 
-- `.integral-sdk/python/integral/__init__.py`
+`.packages/{packageId}/scripts/*.py` を実行する場合、`.packages/{packageId}/shared` があれば `sys.path` に追加する。
+このため package Python block が使う helper は `shared/` または `scripts/` subtree に置く。
 
-app は必要に応じて workspace template 内のこの package を workspace の `.integral-sdk/python/integral/` へ同期し、runner は `.integral-sdk/python/` を `sys.path` の先頭へ追加して import を成立させる。SDK directory は hidden/system-managed path とし、managed file metadata の自動登録対象にはしない。
+## Input / Output
 
-## 成功判定
+input:
 
-- exit code が 0 なら成功
-- それ以外は失敗
+- `in:` は保存上 managed data ID を正とする
+- path が残っている場合は実行前に managed data ID へ解決する
+- file input は current file path
+- dataset input は `.idts` manifest path
+- source dataset は SDK helper で readable directory へ materialize できる
 
-output path が file でも bundle でも、成功した場合は app が metadata を更新する。
+output:
+
+- 非 `.idts` output は planned file path を Python に渡す
+- `.idts` output は planned folder path を Python に渡す
+- `.idts` output 成功後、app が `{folderName}.idts` manifest と dataset metadata を作る
+- 成功後、block `out:` は generated managed data ID へ更新する
+
+## Execution log
+
+stdout / stderr と runner error は `.store/.integral/runtime/{blockId}` に保存する。
+現行実装では visible な HTML execution log も生成し、work note へ `![]()` として append できる。
+
+失敗時も可能な範囲で output metadata を refresh し、ユーザーと AI が原因を追えるよう log target を返す。
+
+## Output projection
+
+output slot metadata に応じて実行後に note を更新する。
+
+- `autoInsertToWorkNote`: work note へ output embed を append
+- `shareNoteWithInput`: output の note target を input と共有
+- `embedToSharedNote`: 共有先 data-note へ provenance link と output embed を append
+
+append は原則 append-only で、古い embed の整理はユーザー操作または Undo に委ねる。
+
+## 制約
+
+- Python 環境の自動構築はしない
+- pip 依存の自動解決はしない
+- `required` や複雑な JSON Schema は扱わない
+- `.packages` 配下に AI が変更版 script を新規生成する導線は持たない
+- package stock が無い場合、workspace import 済み script の実行は成立し得るが、reimport / package skill / runtime plugin は使えない
