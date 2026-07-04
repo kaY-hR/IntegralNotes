@@ -72,6 +72,17 @@ export interface WorkspaceEntry {
   children?: WorkspaceEntry[];
 }
 
+export interface RecentWorkspaceEntry {
+  name: string;
+  openedAt: string;
+  path: string;
+}
+
+export interface OpenNewWorkspaceFolderResult {
+  snapshot: WorkspaceSnapshot;
+  templateApplied: boolean;
+}
+
 export interface WorkspaceSnapshot {
   rootName: string;
   rootPath: string;
@@ -360,6 +371,9 @@ export interface IntegralNotesApi {
   ) => Promise<CreateDatasetResult>;
   getWorkspaceSnapshot: () => Promise<WorkspaceSnapshot | null>;
   openWorkspaceFolder: () => Promise<WorkspaceSnapshot | null>;
+  getRecentWorkspaces: () => Promise<RecentWorkspaceEntry[]>;
+  openKnownWorkspaceFolder: (rootPath: string) => Promise<WorkspaceSnapshot | null>;
+  openNewWorkspaceFolder: () => Promise<OpenNewWorkspaceFolderResult | null>;
   syncWorkspace: () => Promise<WorkspaceSnapshot | null>;
   applyWorkspaceTemplate: () => Promise<ApplyWorkspaceTemplateResult | null>;
   getRelationGraphSnapshot: () => Promise<RelationGraphSnapshot | null>;

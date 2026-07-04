@@ -1,0 +1,1161 @@
+<title>IntegralNotes 設定UI モック</title>
+<style>
+  :root {
+    --ink: #1c1c1b;
+    --ink-2: #6e6d69;
+    --ink-3: #9a9992;
+    --line: #e7e6e2;
+    --line-2: #d8d7d2;
+    --paper: #ffffff;
+    --pane: #f7f6f4;
+    --ground: #f1f0ee;
+    --hover: #f2f1ee;
+    --accent: #0f6cbd;
+    --accent-deep: #0a5da0;
+    --ring: rgba(15, 108, 189, 0.16);
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Hiragino Sans", sans-serif;
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.5;
+    background: var(--ground);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button { font-family: inherit; }
+
+  :focus-visible { outline: 2px solid rgba(15, 108, 189, 0.5); outline-offset: 2px; }
+
+  .stage { height: 100vh; overflow: auto; }
+
+  /* ---------- app frame behind the dialog ---------- */
+  .app {
+    display: grid;
+    grid-template-columns: 218px minmax(0, 1fr) 402px;
+    height: 100%;
+    min-width: 1150px;
+    background: var(--ground);
+  }
+
+  .tree {
+    background: var(--pane);
+    border-right: 1px solid var(--line);
+    padding: 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    overflow: hidden;
+  }
+  .t-row { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-radius: 6px; }
+  .t-row.sel { background: #eae9e4; }
+  .t-ico { width: 12px; height: 12px; border-radius: 3px; background: #dcdbd5; flex: none; }
+  .t-bar { height: 8px; border-radius: 4px; background: #e3e2dc; }
+
+  .editor { background: var(--paper); padding: 46px 56px; overflow: hidden; }
+  .e-title { height: 18px; width: 250px; border-radius: 5px; background: #e8e7e1; margin-bottom: 26px; }
+  .e-bar { height: 9px; border-radius: 4px; background: #eeede8; margin: 13px 0; }
+  .e-block {
+    margin: 24px 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #fbfaf8;
+    padding: 18px 16px 10px;
+  }
+  .e-block svg { width: 100%; height: auto; display: block; }
+
+  /* ---------- chat panel ---------- */
+  .chat {
+    border-left: 1px solid var(--line);
+    background: var(--paper);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .chat-head {
+    height: 44px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--line);
+    position: relative;
+  }
+  .sess {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
+    max-width: 240px;
+  }
+  .sess:hover { background: var(--hover); }
+  .sess svg { color: var(--ink-3); flex: none; }
+  .sess span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .sess-menu {
+    position: absolute;
+    top: 42px;
+    left: 10px;
+    width: 250px;
+    background: var(--paper);
+    border: 1px solid var(--line-2);
+    border-radius: 10px;
+    box-shadow: 0 12px 36px rgba(28, 28, 27, 0.16);
+    padding: 5px;
+    z-index: 15;
+    display: none;
+  }
+  .sess-menu.on { display: block; }
+  .sess-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: transparent;
+    padding: 7px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    color: var(--ink);
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sess-item:hover { background: var(--hover); }
+  .sess-item small { display: block; color: var(--ink-3); font-size: 11.5px; }
+  .sess-menu hr { border: none; border-top: 1px solid var(--line); margin: 5px 4px; }
+  .sess-item.more { color: var(--ink-2); }
+
+  .head-icons { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+
+  .ibtn {
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    color: var(--ink-2);
+    background: transparent;
+    cursor: pointer;
+    flex: none;
+  }
+  .ibtn:hover { background: #eeedea; color: var(--ink); }
+  .ibtn:disabled { color: #cdccc6; background: transparent; cursor: default; }
+
+  .chat-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 22px 14px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .msg { position: relative; display: flex; flex-direction: column; }
+  .msg time {
+    position: absolute;
+    top: -15px;
+    right: 2px;
+    font-size: 11px;
+    color: var(--ink-3);
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  .msg:hover time { opacity: 1; }
+  .m-user {
+    align-self: flex-end;
+    max-width: 86%;
+    background: #f3f2ef;
+    border-radius: 14px 14px 4px 14px;
+    padding: 9px 13px;
+    font-size: 13.5px;
+    line-height: 1.55;
+  }
+  .m-asst { font-size: 13.5px; line-height: 1.7; color: var(--ink); padding: 0 2px; }
+  .m-asst p { margin: 0 0 8px; }
+  .m-asst p:last-child { margin-bottom: 0; }
+
+  .tool-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--ink-2);
+    background: #fafaf8;
+    cursor: pointer;
+    align-self: flex-start;
+  }
+  .tool-chip:hover { border-color: var(--line-2); background: var(--hover); }
+  .tool-chip .cv { transition: transform 0.15s; }
+  .tool-chip.open .cv { transform: rotate(90deg); }
+  .tool-out {
+    display: none;
+    margin-top: 8px;
+    background: #fafaf8;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 9px 11px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: var(--ink-2);
+    white-space: pre;
+    overflow-x: auto;
+  }
+  .tool-out.on { display: block; }
+
+  .composer {
+    flex: none;
+    margin: 10px 12px 12px;
+    border: 1px solid var(--line-2);
+    border-radius: 12px;
+    background: var(--paper);
+    padding: 9px 8px 6px 13px;
+    box-shadow: 0 1px 2px rgba(28, 28, 27, 0.04);
+  }
+  .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+  .composer textarea {
+    display: block;
+    width: 100%;
+    border: none;
+    outline: none;
+    resize: none;
+    font: inherit;
+    font-size: 13.5px;
+    color: var(--ink);
+    height: 42px;
+    background: transparent;
+  }
+  .composer textarea::placeholder { color: var(--ink-3); }
+  .comp-row { display: flex; align-items: center; gap: 4px; margin-top: 3px; }
+  .model-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    font-size: 12px;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .model-chip:hover { background: var(--hover); color: var(--ink); }
+  .send {
+    margin-left: auto;
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .send:hover { background: var(--accent-deep); }
+
+  /* ---------- settings dialog ---------- */
+  .scrim { position: fixed; inset: 0; background: rgba(28, 28, 27, 0.32); z-index: 19; }
+  .dialog { position: fixed; inset: 0; display: grid; place-items: center; z-index: 20; pointer-events: none; padding: 12px; }
+  .dlg {
+    pointer-events: auto;
+    width: min(960px, calc(100vw - 24px));
+    height: min(680px, calc(100vh - 24px));
+    background: var(--paper);
+    border: 1px solid rgba(28, 28, 27, 0.08);
+    border-radius: 14px;
+    box-shadow: 0 24px 80px rgba(28, 28, 27, 0.28), 0 4px 16px rgba(28, 28, 27, 0.1);
+    display: grid;
+    grid-template-columns: 216px minmax(0, 1fr);
+    overflow: hidden;
+    animation: pop 0.16s ease-out;
+  }
+  @keyframes pop {
+    from { opacity: 0; transform: scale(0.985); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  .hidden { display: none !important; }
+
+  .dlg-nav {
+    background: var(--pane);
+    border-right: 1px solid var(--line);
+    padding: 14px 10px;
+    overflow-y: auto;
+  }
+  .nav-group { font-size: 12px; color: var(--ink-3); padding: 0 10px; margin: 16px 0 4px; }
+  .nav-group:first-child { margin-top: 2px; }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    font-size: 13.5px;
+    color: #3b3a37;
+    cursor: pointer;
+    text-align: left;
+  }
+  .nav-item svg { color: var(--ink-2); flex: none; }
+  .nav-item:hover { background: #efeeea; }
+  .nav-item.sel { background: #ecebe7; color: var(--ink); font-weight: 500; }
+  .nav-item.sel svg { color: var(--ink); }
+
+  .dlg-main { display: flex; flex-direction: column; min-width: 0; position: relative; background: var(--paper); }
+  .dlg-head {
+    flex: none;
+    height: 48px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .dlg-head .div { width: 1px; height: 16px; background: var(--line-2); margin: 0 8px; }
+  .dlg-title { font-size: 14px; font-weight: 600; }
+  .dlg-head .ibtn.close { margin-left: auto; }
+
+  .dlg-body { flex: 1; overflow-y: auto; padding: 18px 32px 64px; }
+  .page { display: none; }
+  .page.on { display: block; }
+
+  /* toolbar (collection pages) */
+  .toolbar { display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; }
+  .toolbar .grow { flex: 1; }
+  .searchbox { position: relative; width: 230px; }
+  .searchbox svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; }
+  .searchbox input {
+    width: 100%;
+    height: 30px;
+    padding: 0 46px 0 30px;
+    border: 1px solid var(--line-2);
+    border-radius: 8px;
+    font: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    background: var(--paper);
+  }
+  .searchbox input::placeholder { color: var(--ink-3); }
+  .searchbox input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+  .searchbox kbd {
+    position: absolute;
+    right: 7px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-family: inherit;
+    font-size: 10.5px;
+    color: var(--ink-3);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 1px 5px;
+    background: var(--pane);
+  }
+
+  /* sections & rows */
+  .sec { margin-top: 30px; }
+  .page > .sec:first-child, .toolbar + .sec { margin-top: 24px; }
+  .sec-head { display: flex; align-items: center; gap: 12px; }
+  .sec-title { font-size: 15px; font-weight: 600; }
+  .sec-head .pill { margin-left: auto; }
+  .sec-desc { margin: 2px 0 6px; font-size: 13px; color: var(--ink-2); }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 10px;
+    margin: 0 -10px;
+    border-radius: 7px;
+  }
+  .row-label { font-size: 14px; display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .row-end { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .row-value { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.click { cursor: pointer; }
+  .row.click:hover, .row.list:hover { background: #f5f4f2; }
+  .row .hover-act { opacity: 0; transition: opacity 0.12s; }
+  .row:hover .hover-act, .row .hover-act:focus-visible { opacity: 1; }
+
+  /* controls */
+  .pill {
+    height: 28px;
+    padding: 0 13px;
+    border: 1px solid var(--line-2);
+    border-radius: 999px;
+    background: var(--paper);
+    font-size: 13px;
+    color: var(--ink);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+  }
+  .pill:hover { background: var(--hover); border-color: #ccCBC5; }
+  .pill.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pill.primary:hover { background: var(--accent-deep); border-color: var(--accent-deep); }
+  .pill.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
+  .pill.ghost:hover { background: var(--hover); color: var(--ink); }
+
+  .tin {
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--line-2);
+    border-radius: 8px;
+    font: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    background: var(--paper);
+  }
+  .tin::placeholder { color: var(--ink-3); }
+  .tin:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+
+  .sel {
+    appearance: none;
+    height: 30px;
+    padding: 0 28px 0 10px;
+    border: 1px solid var(--line-2);
+    border-radius: 8px;
+    font: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    background: var(--paper) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%236e6d69' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M3.5 6l4.5 4.5L12.5 6'/></svg>") no-repeat right 9px center;
+    cursor: pointer;
+  }
+  .sel:hover { background-color: var(--hover); }
+  .sel:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+
+  .sw { position: relative; width: 34px; height: 20px; flex: none; }
+  .sw input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+  .sw i {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: #dcdbd6;
+    transition: background 0.15s;
+    pointer-events: none;
+  }
+  .sw i::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+    transition: transform 0.15s;
+  }
+  .sw input:checked + i { background: var(--accent); }
+  .sw input:checked + i::after { transform: translateX(14px); }
+  .sw input:focus-visible + i { outline: 2px solid rgba(15, 108, 189, 0.5); outline-offset: 2px; }
+
+  /* info tooltip */
+  .tip {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    color: #b3b2aa;
+    cursor: help;
+    flex: none;
+  }
+  .tip:hover { color: var(--ink-2); }
+  .tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 7px);
+    left: 50%;
+    transform: translateX(-50%) translateY(2px);
+    width: max-content;
+    max-width: 260px;
+    background: #2b2a28;
+    color: #f4f3f0;
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 6px 9px;
+    border-radius: 6px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s, transform 0.12s;
+    white-space: normal;
+    z-index: 30;
+  }
+  .tip:hover::after, .tip:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* fold */
+  .fold { margin-top: 30px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .fold-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 8px 10px;
+    margin: 0 -10px;
+    border-radius: 7px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-2);
+    cursor: pointer;
+    width: calc(100% + 20px);
+  }
+  .fold-head:hover { background: #f5f4f2; color: var(--ink); }
+  .fold-head svg { transition: transform 0.15s; color: var(--ink-3); }
+  .fold.open .fold-head svg { transform: rotate(90deg); }
+  .fold-body { display: none; padding-top: 2px; }
+  .fold.open .fold-body { display: block; }
+
+  /* masked key */
+  .keymask { font-size: 13px; color: var(--ink-2); letter-spacing: 2px; }
+
+  /* dirty bar */
+  .dirty {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translate(-50%, 10px);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--paper);
+    border: 1px solid var(--line-2);
+    border-radius: 12px;
+    padding: 8px 8px 8px 15px;
+    box-shadow: 0 10px 32px rgba(28, 28, 27, 0.18);
+    font-size: 13px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s, transform 0.16s;
+    z-index: 25;
+  }
+  .dirty.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+  .dirty .btns { display: flex; gap: 6px; }
+
+  /* textarea (prompt subpage) */
+  .prompt-ta {
+    width: 100%;
+    min-height: 330px;
+    margin-top: 14px;
+    padding: 13px 15px;
+    border: 1px solid var(--line-2);
+    border-radius: 10px;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--ink);
+    resize: vertical;
+    background: var(--paper);
+  }
+  .prompt-ta:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+
+  /* toast */
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translate(-50%, 8px);
+    background: #2b2a28;
+    color: #f4f3f0;
+    font-size: 12.5px;
+    padding: 8px 15px;
+    border-radius: 8px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s, transform 0.18s;
+    z-index: 50;
+    max-width: 80vw;
+  }
+  .toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+  .empty-line { font-size: 13px; color: var(--ink-3); padding: 10px 0 2px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
+</style>
+
+<div class="stage">
+  <div class="app">
+    <!-- left: file tree skeleton -->
+    <aside class="tree" aria-hidden="true">
+      <div class="t-row"><span class="t-ico"></span><span class="t-bar" style="width:96px"></span></div>
+      <div class="t-row" style="padding-left:22px"><span class="t-ico"></span><span class="t-bar" style="width:120px"></span></div>
+      <div class="t-row sel" style="padding-left:22px"><span class="t-ico"></span><span class="t-bar" style="width:88px; background:#d4d3cc"></span></div>
+      <div class="t-row" style="padding-left:22px"><span class="t-ico"></span><span class="t-bar" style="width:104px"></span></div>
+      <div class="t-row"><span class="t-ico"></span><span class="t-bar" style="width:72px"></span></div>
+      <div class="t-row" style="padding-left:22px"><span class="t-ico"></span><span class="t-bar" style="width:112px"></span></div>
+      <div class="t-row" style="padding-left:22px"><span class="t-ico"></span><span class="t-bar" style="width:64px"></span></div>
+      <div class="t-row"><span class="t-ico"></span><span class="t-bar" style="width:90px"></span></div>
+      <div class="t-row" style="padding-left:22px"><span class="t-ico"></span><span class="t-bar" style="width:100px"></span></div>
+    </aside>
+
+    <!-- center: editor skeleton with a chromatogram block -->
+    <main class="editor" aria-hidden="true">
+      <div class="e-title"></div>
+      <div class="e-bar" style="width:88%"></div>
+      <div class="e-bar" style="width:96%"></div>
+      <div class="e-bar" style="width:74%"></div>
+      <div class="e-block">
+        <svg viewBox="0 0 640 130" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M8 114 H632" stroke="#e7e6e2" stroke-width="1"/>
+          <path d="M8 112 L70 111 C95 110 100 104 110 78 C122 44 128 24 140 24 C152 24 158 62 170 92 C178 108 184 111 210 111 L300 110 C322 109 326 102 338 68 C347 42 353 30 364 30 C375 30 381 66 394 94 C402 108 408 111 440 111 L632 110"
+                stroke="#b9b8b0" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="e-bar" style="width:92%"></div>
+      <div class="e-bar" style="width:83%"></div>
+      <div class="e-bar" style="width:58%"></div>
+    </main>
+
+    <!-- right: AI chat panel (redesigned, one-row header) -->
+    <section class="chat">
+      <header class="chat-head">
+        <button class="sess" id="sessBtn" type="button">
+          <span id="sessTitle">RTずれの確認</span>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg>
+        </button>
+
+        <div class="sess-menu" id="sessMenu">
+          <button class="sess-item" type="button">RTずれの確認<small>今日 14:02</small></button>
+          <button class="sess-item" type="button">ベースライン補正の相談<small>昨日</small></button>
+          <button class="sess-item" type="button">レポート雛形の作成<small>6/30</small></button>
+          <hr>
+          <button class="sess-item more" type="button">履歴をすべて表示…</button>
+        </div>
+
+        <div class="head-icons">
+          <button class="ibtn" id="btnHistory" title="履歴" aria-label="履歴" type="button">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.3 1.5"/></svg>
+          </button>
+          <button class="ibtn" id="btnContext" title="コンテキスト" aria-label="コンテキスト" type="button">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5h4.6l2.9 2.9v8.1h-7.5z"/><path d="M9 2.5V6h3"/><path d="M6.5 9.2h3M6.5 11.2h3"/></svg>
+          </button>
+          <button class="ibtn" id="btnOpenSettings" title="設定" aria-label="設定" type="button">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="10" cy="4.5" r="1.6" fill="#fff"/><circle cx="5.5" cy="8" r="1.6" fill="#fff"/><circle cx="10.5" cy="11.5" r="1.6" fill="#fff"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="chat-body" id="chatBody">
+        <div class="msg">
+          <time>14:02</time>
+          <div class="m-user">昨日のバッチのクロマト、リテンションタイムのズレが出てないか確認して</div>
+        </div>
+
+        <div class="msg">
+          <time>14:03</time>
+          <button class="tool-chip" id="toolChip" type="button">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg>
+            runShellCommand
+            <svg class="cv" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L11 8l-5 4.5"/></svg>
+          </button>
+          <pre class="tool-out" id="toolOut">&gt; IoModule.exe --compare batch_0703/*.lcd --metric rt
+sample01  RT 4.212 min  (Δ +0.01)
+sample02  RT 4.248 min  (Δ +0.04)
+sample03  RT 4.221 min  (Δ +0.02)
+exit 0</pre>
+        </div>
+
+        <div class="msg">
+          <time>14:03</time>
+          <div class="m-asst">
+            <p>3サンプルを比較しました。RTのずれは最大 <b>+0.04 min</b>（sample02）で、許容範囲内です。</p>
+            <p>ただし sample02 のみベースラインが緩やかにドリフトしています。カラム平衡化の時間を確認することをおすすめします。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <textarea id="compInput" placeholder="メッセージを送信…" rows="2"></textarea>
+        <div class="comp-row">
+          <button class="model-chip" id="modelChip" type="button">
+            claude-sonnet-5
+            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg>
+          </button>
+          <button class="send" id="btnSend" title="送信" aria-label="送信" type="button">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7"/></svg>
+          </button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============ settings dialog ============ -->
+  <div class="scrim" id="scrim"></div>
+  <div class="dialog" id="dialogWrap">
+    <div class="dlg" role="dialog" aria-label="設定">
+      <aside class="dlg-nav">
+        <div class="nav-group">ワークスペース</div>
+        <button class="nav-item sel" data-page="general" type="button">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="10" cy="4.5" r="1.6" fill="#f7f6f4"/><circle cx="5.5" cy="8" r="1.6" fill="#f7f6f4"/><circle cx="10.5" cy="11.5" r="1.6" fill="#f7f6f4"/></svg>
+          一般
+        </button>
+
+        <div class="nav-group">AI</div>
+        <button class="nav-item" data-page="aichat" type="button">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2.5 3.5h11v7H8L5 13.2V10.5H2.5z"/></svg>
+          AI Chat
+        </button>
+        <button class="nav-item" data-page="inline" type="button">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8.8 1.8L4.2 8.8h3.4L6.8 14l4.9-7.4H8.2z"/></svg>
+          Inline Action
+        </button>
+        <button class="nav-item" data-page="plugins" type="button">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="4.4" height="4.4" rx="1.2"/><rect x="9.1" y="2.5" width="4.4" height="4.4" rx="1.2"/><rect x="2.5" y="9.1" width="4.4" height="4.4" rx="1.2"/><rect x="9.1" y="9.1" width="4.4" height="4.4" rx="1.2"/></svg>
+          プラグイン
+        </button>
+      </aside>
+
+      <div class="dlg-main">
+        <header class="dlg-head">
+          <button class="ibtn" id="navBack" title="戻る" aria-label="戻る" type="button" disabled>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3L5 8l5 5"/></svg>
+          </button>
+          <button class="ibtn" id="navFwd" title="進む" aria-label="進む" type="button" disabled>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3l5 5-5 5"/></svg>
+          </button>
+          <span class="div"></span>
+          <span class="dlg-title" id="dlgTitle">一般</span>
+          <button class="ibtn close" id="btnClose" title="閉じる" aria-label="閉じる" type="button">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </header>
+
+        <div class="dlg-body" id="dlgBody">
+
+          <!-- ============ page: 一般 ============ -->
+          <div class="page on" data-page="general">
+            <div class="sec">
+              <div class="sec-head"><span class="sec-title">保存先</span></div>
+              <p class="sec-desc">いずれも workspace 内の相対パスです。</p>
+
+              <div class="row">
+                <span class="row-label">データ登録フォルダ
+                  <span class="tip" tabindex="0" data-tip="外部ファイルやフォルダを取り込むときの配置先です。">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.4V11"/><path d="M8 5v.1"/></svg>
+                  </span>
+                </span>
+                <span class="row-end">
+                  <span class="row-value">workspace/_data</span>
+                  <button class="pill mock-pick" type="button">変更…</button>
+                </span>
+              </div>
+
+              <div class="row">
+                <span class="row-label">解析結果フォルダ
+                  <span class="tip" tabindex="0" data-tip="解析出力（.idts）の既定の保存先です。">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.4V11"/><path d="M8 5v.1"/></svg>
+                  </span>
+                </span>
+                <span class="row-end">
+                  <span class="row-value">workspace/_results</span>
+                  <button class="pill mock-pick" type="button">変更…</button>
+                </span>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-head"><span class="sec-title">ユーザー</span></div>
+              <div class="row">
+                <span class="row-label">ユーザーID
+                  <span class="tip" tabindex="0" data-tip="AI が datatype 名の名前空間（接頭辞）に使います。">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.4V11"/><path d="M8 5v.1"/></svg>
+                  </span>
+                </span>
+                <span class="row-end">
+                  <input class="tin" data-dirty style="width:180px" value="shimadzu" spellcheck="false">
+                </span>
+              </div>
+            </div>
+
+            <div class="fold" id="fold1">
+              <button class="fold-head" id="foldBtn" type="button" aria-expanded="false">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L11 8l-5 4.5"/></svg>
+                詳細設定
+              </button>
+              <div class="fold-body">
+                <div class="row">
+                  <span class="row-label">通常リンクの優先拡張子
+                    <span class="tip" tabindex="0" data-tip="リンク候補の順位が同点のとき、左に書いたものから優先します。">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.4V11"/><path d="M8 5v.1"/></svg>
+                    </span>
+                  </span>
+                  <span class="row-end">
+                    <input class="tin" data-dirty style="width:240px" value="md, canvas" placeholder="例: md, canvas, pdf" spellcheck="false">
+                  </span>
+                </div>
+                <div class="row">
+                  <span class="row-label">埋め込みリンクの優先拡張子
+                    <span class="tip" tabindex="0" data-tip="埋め込み表示のとき候補の上位に出す拡張子です。">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.4V11"/><path d="M8 5v.1"/></svg>
+                    </span>
+                  </span>
+                  <span class="row-end">
+                    <input class="tin" data-dirty style="width:240px" value="png, svg, html" placeholder="例: png, svg, html" spellcheck="false">
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ============ page: AI Chat ============ -->
+          <div class="page" data-page="aichat">
+            <div class="sec">
+              <div class="sec-head"><span class="sec-title">接続</span></div>
+              <p class="sec-desc">APIキーは OS の資格情報ストアに暗号化されて保存されます。</p>
+
+              <div class="row">
+                <span class="row-label">AI Gateway APIキー
+                  <span class="tip" tabindex="0" data-tip="AI Gateway 経由で接続する場合のみ必要です。">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.4V11"/><path d="M8 5v.1"/></svg>
+                  </span>
+                </span>
+                <span class="row-end" id="keyOff">
+                  <button class="pill" id="btnConnect" type="button">接続</button>
+                </span>
+                <span class="row-end hidden" id="keyOn">
+                  <span class="keymask">••••••••••••</span>
+                  <button class="pill ghost" id="btnDisconnect" type="button">削除</button>
+                </span>
+              </div>
+
+              <div class="row">
+                <span class="row-label">モデル</span>
+                <span class="row-end">
+                  <select class="sel">
+                    <option>claude-sonnet-5 — 200k</option>
+                    <option>claude-opus-4-8 — 200k</option>
+                    <option>claude-haiku-4-5 — 200k</option>
+                  </select>
+                  <button class="ibtn" id="btnRefresh" title="モデル一覧を更新" aria-label="モデル一覧を更新" type="button">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8A5.2 5.2 0 1 1 11.6 4.2"/><path d="M13.4 2.4v2.5h-2.5"/></svg>
+                  </button>
+                </span>
+              </div>
+
+              <div class="row">
+                <span class="row-label">PowerShell
+                  <span class="tip" tabindex="0" data-tip="runShellCommand ツールが -NoProfile -NonInteractive 付きで使用します。">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.4V11"/><path d="M8 5v.1"/></svg>
+                  </span>
+                </span>
+                <span class="row-end">
+                  <select class="sel">
+                    <option>自動（pwsh を優先）</option>
+                    <option>Windows PowerShell 5.1</option>
+                    <option>その他…</option>
+                  </select>
+                </span>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-head"><span class="sec-title">プロンプト</span></div>
+              <p class="sec-desc">Inline Action のプロンプトは各アクション側で管理します。</p>
+
+              <div class="row click" id="rowPrompt" role="button" tabindex="0">
+                <span class="row-label">Chat パネル system prompt</span>
+                <span class="row-end">
+                  <span class="row-value" style="max-width:260px">あなたは IntegralNotes のワークスペースエージェント…</span>
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#9a9992" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><path d="M6 3.5L11 8l-5 4.5"/></svg>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- ============ page: プロンプト編集（サブページ） ============ -->
+          <div class="page" data-page="prompt">
+            <div class="sec">
+              <div class="sec-head">
+                <span class="sec-title">Chat パネル system prompt</span>
+                <button class="pill ghost" id="btnResetPrompt" type="button">既定に戻す</button>
+              </div>
+              <textarea class="prompt-ta" id="promptTa" data-dirty spellcheck="false">あなたは IntegralNotes のワークスペースエージェントです。
+
+- ノートとワークスペースの文脈を尊重し、根拠のない数値を作らないでください。
+- 解析結果を要約するときは、元データのパスを必ず併記してください。
+- ファイルの変更をともなう操作は、実行前に対象を明示してください。</textarea>
+            </div>
+          </div>
+
+          <!-- ============ page: Inline Action ============ -->
+          <div class="page" data-page="inline">
+            <div class="toolbar">
+              <select class="sel"><option>すべて (4)</option><option>有効のみ</option><option>無効のみ</option></select>
+              <span class="grow"></span>
+              <button class="pill mock" type="button">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
+                追加
+              </button>
+            </div>
+
+            <div class="sec">
+              <div class="sec-head"><span class="sec-title">アクション</span></div>
+              <p class="sec-desc">エディタで選択した範囲に対して、右クリックメニューから実行できます。</p>
+
+              <div class="row list">
+                <span class="row-label">要約して整形</span>
+                <span class="row-end">
+                  <button class="pill ghost hover-act mock" type="button">編集</button>
+                  <label class="sw"><input type="checkbox" checked><i></i></label>
+                </span>
+              </div>
+              <div class="row list">
+                <span class="row-label">英訳して置換</span>
+                <span class="row-end">
+                  <button class="pill ghost hover-act mock" type="button">編集</button>
+                  <label class="sw"><input type="checkbox" checked><i></i></label>
+                </span>
+              </div>
+              <div class="row list">
+                <span class="row-label">用語チェック</span>
+                <span class="row-end">
+                  <button class="pill ghost hover-act mock" type="button">編集</button>
+                  <label class="sw"><input type="checkbox"><i></i></label>
+                </span>
+              </div>
+              <div class="row list">
+                <span class="row-label">表をCSV化</span>
+                <span class="row-end">
+                  <button class="pill ghost hover-act mock" type="button">編集</button>
+                  <label class="sw"><input type="checkbox" checked><i></i></label>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- ============ page: プラグイン ============ -->
+          <div class="page" data-page="plugins">
+            <div class="toolbar">
+              <select class="sel" id="plugFilter"><option value="all">すべて (6)</option><option value="on">有効のみ</option><option value="off">無効のみ</option></select>
+              <span class="grow"></span>
+              <span class="searchbox">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="6.8" cy="6.8" r="4.3"/><path d="M10.1 10.1l3.4 3.4"/></svg>
+                <input id="plugSearch" placeholder="プラグインを検索…" spellcheck="false">
+                <kbd>Ctrl K</kbd>
+              </span>
+              <button class="pill mock" type="button">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
+                追加
+              </button>
+            </div>
+
+            <div class="sec">
+              <div class="sec-head"><span class="sec-title">インストール済み</span></div>
+              <p class="sec-desc">plugins/ フォルダから読み込まれます。</p>
+
+              <div id="plugList">
+                <div class="row list plug"><span class="row-label">lc-analysis-pack</span><span class="row-end"><label class="sw"><input type="checkbox" checked><i></i></label></span></div>
+                <div class="row list plug"><span class="row-label">mzml-viewer</span><span class="row-end"><label class="sw"><input type="checkbox" checked><i></i></label></span></div>
+                <div class="row list plug"><span class="row-label">peak-integrator</span><span class="row-end"><label class="sw"><input type="checkbox" checked><i></i></label></span></div>
+                <div class="row list plug"><span class="row-label">chromatogram-compare</span><span class="row-end"><label class="sw"><input type="checkbox"><i></i></label></span></div>
+                <div class="row list plug"><span class="row-label">method-diff</span><span class="row-end"><label class="sw"><input type="checkbox"><i></i></label></span></div>
+                <div class="row list plug"><span class="row-label">report-export</span><span class="row-end"><label class="sw"><input type="checkbox" checked><i></i></label></span></div>
+              </div>
+              <p class="empty-line hidden" id="plugEmpty">一致するプラグインはありません。</p>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- dirty bar -->
+        <div class="dirty" id="dirtyBar">
+          <span>保存されていない変更があります</span>
+          <span class="btns">
+            <button class="pill ghost" id="btnDiscard" type="button">破棄</button>
+            <button class="pill primary" id="btnSave" type="button">保存</button>
+          </span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+
+  /* ---------- toast ---------- */
+  let toastTimer = null;
+  function toast(msg) {
+    const t = $("#toast");
+    t.textContent = msg;
+    t.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove("on"), 2600);
+  }
+
+  /* ---------- settings navigation (pages + history) ---------- */
+  const TITLES = { general: "一般", aichat: "AI Chat", inline: "Inline Action", plugins: "プラグイン", prompt: "System prompt" };
+  const NAV_OWNER = { prompt: "aichat" };
+  let cur = "general", hist = [], fwd = [];
+
+  function render() {
+    $$(".page").forEach(p => p.classList.toggle("on", p.dataset.page === cur));
+    const owner = NAV_OWNER[cur] || cur;
+    $$(".nav-item").forEach(n => n.classList.toggle("sel", n.dataset.page === owner));
+    $("#dlgTitle").textContent = TITLES[cur];
+    $("#navBack").disabled = hist.length === 0;
+    $("#navFwd").disabled = fwd.length === 0;
+    $("#dlgBody").scrollTop = 0;
+  }
+  function go(p) {
+    if (p === cur) return;
+    hist.push(cur); fwd = []; cur = p; render();
+  }
+  $$(".nav-item").forEach(n => n.addEventListener("click", () => go(n.dataset.page)));
+  $("#navBack").addEventListener("click", () => {
+    if (!hist.length) return;
+    fwd.push(cur); cur = hist.pop(); render();
+  });
+  $("#navFwd").addEventListener("click", () => {
+    if (!fwd.length) return;
+    hist.push(cur); cur = fwd.pop(); render();
+  });
+
+  const rowPrompt = $("#rowPrompt");
+  rowPrompt.addEventListener("click", () => go("prompt"));
+  rowPrompt.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go("prompt"); } });
+
+  /* ---------- open / close dialog ---------- */
+  const dlgWrap = $("#dialogWrap"), scrim = $("#scrim");
+  function openDlg() { dlgWrap.classList.remove("hidden"); scrim.classList.remove("hidden"); }
+  function closeDlg() {
+    dlgWrap.classList.add("hidden"); scrim.classList.add("hidden");
+    toast("チャット右上の設定アイコンから、いつでも再度開けます");
+  }
+  $("#btnClose").addEventListener("click", closeDlg);
+  scrim.addEventListener("click", closeDlg);
+  $("#btnOpenSettings").addEventListener("click", openDlg);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !dlgWrap.classList.contains("hidden")) closeDlg();
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !dlgWrap.classList.contains("hidden")) {
+      e.preventDefault(); go("plugins"); $("#plugSearch").focus();
+    }
+  });
+
+  /* ---------- fold ---------- */
+  $("#foldBtn").addEventListener("click", () => {
+    const f = $("#fold1");
+    f.classList.toggle("open");
+    $("#foldBtn").setAttribute("aria-expanded", f.classList.contains("open"));
+  });
+
+  /* ---------- dirty bar (text fields only; toggles are instant) ---------- */
+  const initial = new Map();
+  $$("[data-dirty]").forEach(el => {
+    initial.set(el, el.value);
+    el.addEventListener("input", () => setDirty(true));
+  });
+  function setDirty(on) { $("#dirtyBar").classList.toggle("on", on); }
+  $("#btnSave").addEventListener("click", () => {
+    $$("[data-dirty]").forEach(el => initial.set(el, el.value));
+    setDirty(false); toast("保存しました");
+  });
+  $("#btnDiscard").addEventListener("click", () => {
+    $$("[data-dirty]").forEach(el => { el.value = initial.get(el); });
+    setDirty(false);
+  });
+
+  /* ---------- API key: state lives in the control ---------- */
+  $("#btnConnect").addEventListener("click", () => {
+    $("#keyOff").classList.add("hidden"); $("#keyOn").classList.remove("hidden");
+    toast("APIキーを保存しました（モック）");
+  });
+  $("#btnDisconnect").addEventListener("click", () => {
+    $("#keyOn").classList.add("hidden"); $("#keyOff").classList.remove("hidden");
+    toast("APIキーを削除しました（モック）");
+  });
+
+  /* ---------- plugin search & filter ---------- */
+  function filterPlugins() {
+    const q = $("#plugSearch").value.trim().toLowerCase();
+    const mode = $("#plugFilter").value;
+    let shown = 0;
+    $$(".plug").forEach(r => {
+      const name = r.querySelector(".row-label").textContent.toLowerCase();
+      const on = r.querySelector("input").checked;
+      const ok = name.includes(q) && (mode === "all" || (mode === "on") === on);
+      r.classList.toggle("hidden", !ok);
+      if (ok) shown++;
+    });
+    $("#plugEmpty").classList.toggle("hidden", shown > 0);
+  }
+  $("#plugSearch").addEventListener("input", filterPlugins);
+  $("#plugFilter").addEventListener("change", filterPlugins);
+  $("#plugList").addEventListener("change", filterPlugins);
+
+  /* ---------- prompt reset ---------- */
+  $("#btnResetPrompt").addEventListener("click", () => {
+    $("#promptTa").value = "あなたは IntegralNotes のワークスペースエージェントです。";
+    setDirty(true);
+  });
+
+  /* ---------- mock-only buttons ---------- */
+  $$(".mock-pick").forEach(b => b.addEventListener("click", () => toast("OS のフォルダ選択ダイアログを開きます（モック）")));
+  $$(".mock").forEach(b => b.addEventListener("click", () => toast("（モック）この操作はデモでは省略しています")));
+  $("#btnRefresh").addEventListener("click", () => toast("モデル一覧を更新しました（モック）"));
+
+  /* ---------- chat panel behaviour ---------- */
+  const sessMenu = $("#sessMenu");
+  $("#sessBtn").addEventListener("click", e => { e.stopPropagation(); sessMenu.classList.toggle("on"); });
+  document.addEventListener("click", e => { if (!sessMenu.contains(e.target)) sessMenu.classList.remove("on"); });
+  $$(".sess-item").forEach(it => it.addEventListener("click", () => {
+    if (!it.classList.contains("more")) $("#sessTitle").textContent = it.childNodes[0].textContent.trim();
+    sessMenu.classList.remove("on");
+  }));
+
+  $("#toolChip").addEventListener("click", () => {
+    $("#toolChip").classList.toggle("open");
+    $("#toolOut").classList.toggle("on");
+  });
+  $("#btnHistory").addEventListener("click", () => { sessMenu.classList.add("on"); });
+  $("#btnContext").addEventListener("click", () => toast("Context ダイアログ（モック）"));
+  $("#modelChip").addEventListener("click", () => toast("モデル切替メニュー（モック）"));
+
+  function sendMsg() {
+    const v = $("#compInput").value.trim();
+    if (!v) return;
+    const body = $("#chatBody");
+    const wrap = document.createElement("div");
+    wrap.className = "msg";
+    const now = new Date();
+    wrap.innerHTML = "<time>" + String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0") + "</time><div class='m-user'></div>";
+    wrap.querySelector(".m-user").textContent = v;
+    body.appendChild(wrap);
+    $("#compInput").value = "";
+    body.scrollTop = body.scrollHeight;
+  }
+  $("#btnSend").addEventListener("click", sendMsg);
+  $("#compInput").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMsg(); }
+  });
+</script>

@@ -28,7 +28,7 @@ import {
   toAiSkillInvocation
 } from "../shared/aiChatSkills";
 import type { WorkspaceFileDocument } from "../shared/workspace";
-import { AIChatSettingsDialog } from "./AIChatSettingsDialog";
+import { SettingsDialog } from "./SettingsDialog";
 import { AiMarkdown } from "./AiMarkdown";
 import { AiSkillChips } from "./AiSkillChips";
 import { AiSkillCompletionList } from "./AiSkillCompletionList";
@@ -269,25 +269,6 @@ export function AIChatPanel({
       ? `Context ボタンから active file / note の文脈を確認できます • ${attachmentSummary}`
       : "Context ボタンから active file / note の文脈を確認できます";
   }, [composerAttachments.length, contextSummary.activeRelativePath]);
-
-  const runtimeModeLabel = useMemo(() => {
-    if (!status) {
-      return "Loading";
-    }
-
-    switch (status.implementationMode) {
-      case "direct":
-        return "Direct Runtime";
-      case "gateway":
-        return "Gateway Runtime";
-      case "claude-agent-sdk":
-        return "Claude Agent SDK";
-      case "codex-sdk":
-        return "Codex SDK";
-      default:
-        return "Stub Runtime";
-    }
-  }, [status]);
 
   const recognizedPromptSkills = useMemo<AiChatSkillInvocation[]>(
     () => findExplicitAiSkillMentions(prompt, status?.availableSkills ?? []),
@@ -637,39 +618,24 @@ export function AIChatPanel({
   return (
     <section className="ai-chat-panel">
       <header className="ai-chat-panel__header">
-        <div>
-          <p className="ai-chat-panel__eyebrow">Workspace Agent</p>
-          <h1 className="ai-chat-panel__title">AI Chat</h1>
-          <p className="ai-chat-panel__description">
-            panel 本体は chat を優先し、runtime 設定と current context は別 dialog に分離しています。
-          </p>
-        </div>
+        <button
+          className="ai-chat-panel__session-button"
+          onClick={() => {
+            setErrorMessage(null);
+            setIsHistoryDialogOpen(true);
+          }}
+          title={activeSessionTitle}
+          type="button"
+        >
+          <span className="ai-chat-panel__session-name">
+            {isLoadingHistory ? "読み込み中…" : activeSessionTitle}
+          </span>
+          <svg aria-hidden="true" className="ai-chat-panel__session-caret" viewBox="0 0 16 16">
+            <path d="M3.5 6l4.5 4.5L12.5 6" />
+          </svg>
+        </button>
 
         <div className="ai-chat-panel__header-actions">
-          <div className="ai-chat-panel__status">
-            <span className="ai-chat-panel__pill" title={activeSessionTitle}>
-              {isLoadingHistory ? "History loading" : activeSessionTitle}
-            </span>
-            <span className="ai-chat-panel__pill">{runtimeModeLabel}</span>
-            <span className="ai-chat-panel__pill">{status?.providerLabel ?? "runtime status loading"}</span>
-            <span className="ai-chat-panel__pill">
-              MCP {status?.mcpEnabled ? "connected" : "not wired"}
-            </span>
-          </div>
-
-          <button
-            aria-label="AI Chat history"
-            className="button button--ghost ai-chat-panel__icon-button"
-            onClick={() => {
-              setErrorMessage(null);
-              setIsHistoryDialogOpen(true);
-            }}
-            title="History"
-            type="button"
-          >
-            <HistoryIcon />
-          </button>
-
           <button
             aria-label="AI Chat context"
             className="button button--ghost ai-chat-panel__icon-button"
@@ -701,8 +667,7 @@ export function AIChatPanel({
       <section className="ai-chat-panel__messages" ref={messagesRef}>
         {messages.length === 0 ? (
           <div className="ai-chat-panel__empty">
-            <strong>{isLoadingHistory ? "履歴を読み込み中です。" : "まだ会話はありません。"}</strong>
-            <span>history icon から過去の会話を復元し、settings icon から runtime 設定を確認できます。</span>
+            <span>{isLoadingHistory ? "履歴を読み込み中です。" : "まだ会話はありません。"}</span>
           </div>
         ) : (
           messages.map((message) => (
@@ -1073,14 +1038,13 @@ export function AIChatPanel({
       ) : null}
 
       {isSettingsDialogOpen ? (
-        <AIChatSettingsDialog
+        <SettingsDialog
+          initialPage="aichat"
           onClose={() => {
             setErrorMessage(null);
             setIsSettingsDialogOpen(false);
           }}
-          onError={setErrorMessage}
           onStatusChange={setStatus}
-          status={status}
         />
       ) : null}
 
@@ -1189,16 +1153,6 @@ function SettingsIcon(): JSX.Element {
       <path d="M12.55 8h1.55" />
       <path d="m3.68 12.32 1.1-1.1" />
       <path d="m11.22 4.78 1.1-1.1" />
-    </svg>
-  );
-}
-
-function HistoryIcon(): JSX.Element {
-  return (
-    <svg aria-hidden="true" className="ai-chat-panel__icon-svg" viewBox="0 0 16 16">
-      <path d="M8 2.2a5.8 5.8 0 1 1-4.1 1.7" />
-      <path d="M3.3 2.6v2.8h2.8" />
-      <path d="M8 5.3V8l2 1.2" />
     </svg>
   );
 }

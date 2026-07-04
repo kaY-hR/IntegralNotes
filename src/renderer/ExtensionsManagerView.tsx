@@ -28,6 +28,15 @@ type StandaloneRow =
       workspace: ExtensionScriptSummary | null;
     };
 
+const EXTENSION_SECTIONS = [
+  { key: "skills", label: "Skills" },
+  { key: "scripts", label: "Scripts" },
+  { key: "runtime", label: "Standalone Runtime" },
+  { key: "packages", label: "Packages" }
+] as const;
+
+type ExtensionSectionKey = (typeof EXTENSION_SECTIONS)[number]["key"];
+
 export function ExtensionsManagerView(
   context: WorkspaceToolPluginRenderContext
 ): JSX.Element {
@@ -35,6 +44,7 @@ export function ExtensionsManagerView(
   const [loading, setLoading] = useState(true);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<ExtensionSectionKey>("skills");
 
   const refreshSnapshot = async (): Promise<void> => {
     setLoading(true);
@@ -138,183 +148,244 @@ export function ExtensionsManagerView(
     }
   };
 
+  const sectionCounts: Record<ExtensionSectionKey, number> = {
+    packages: snapshot?.packages.length ?? 0,
+    runtime: snapshot?.standaloneRuntimePlugins.length ?? 0,
+    scripts: scriptRows.length,
+    skills: skillRows.length
+  };
+  const activeSectionLabel =
+    EXTENSION_SECTIONS.find((section) => section.key === activeSection)?.label ?? "";
+
   return (
     <section className="extensions-manager">
-      <header className="extensions-manager__header">
-        <div>
-          <p className="extensions-manager__eyebrow">Extensions</p>
-          <h2 className="extensions-manager__title">拡張機能管理</h2>
-          <p className="extensions-manager__description">
-            Current Workspace と Global にある skill / script / runtime / package を管理します。
+      <aside className="extensions-manager__nav">
+        {EXTENSION_SECTIONS.map((section) => (
+          <button
+            className={`extensions-manager__nav-item${
+              section.key === activeSection ? " extensions-manager__nav-item--active" : ""
+            }`}
+            key={section.key}
+            onClick={() => {
+              setActiveSection(section.key);
+            }}
+            type="button"
+          >
+            <SectionIcon section={section.key} />
+            <span className="extensions-manager__nav-label">{section.label}</span>
+            {snapshot ? (
+              <span className="extensions-manager__nav-count">{sectionCounts[section.key]}</span>
+            ) : null}
+          </button>
+        ))}
+      </aside>
+
+      <div className="extensions-manager__main">
+        <header className="extensions-manager__header">
+          <h2 className="extensions-manager__title">{activeSectionLabel}</h2>
+          <div className="extensions-manager__actions">
+            <button
+              className="button button--ghost"
+              disabled={busy}
+              onClick={() => {
+                void refreshSnapshot();
+              }}
+              type="button"
+            >
+              {loading ? "更新中…" : "更新"}
+            </button>
+            <button
+              className="button button--primary"
+              disabled={busy}
+              onClick={() => {
+                void runMutation("install-package", () => window.integralNotes.installExtensionPackage());
+              }}
+              type="button"
+            >
+              {pendingAction === "install-package" ? "インストール中…" : "パッケージをインストール…"}
+            </button>
+          </div>
+        </header>
+
+        {snapshot ? (
+          <p className="extensions-manager__roots">
+            <span className="extensions-manager__roots-label">Workspace</span>
+            {snapshot.workspaceRootName ?? "未オープン"}
+            <span className="extensions-manager__roots-label">Global</span>
+            {snapshot.globalRootLabel ?? "利用不可"}
           </p>
-        </div>
-        <div className="extensions-manager__actions">
-          <button
-            className="button button--ghost"
-            disabled={busy}
-            onClick={() => {
-              void refreshSnapshot();
-            }}
-            type="button"
-          >
-            {loading ? "Refreshing..." : "Refresh"}
-          </button>
-          <button
-            className="button button--primary"
-            disabled={busy}
-            onClick={() => {
-              void runMutation("install-package", () => window.integralNotes.installExtensionPackage());
-            }}
-            type="button"
-          >
-            {pendingAction === "install-package" ? "Installing..." : "Install Package..."}
-          </button>
-        </div>
-      </header>
+        ) : null}
 
-      {snapshot ? (
-        <div className="extensions-manager__roots">
-          <span>
-            <strong>Current Workspace</strong>
-            {snapshot.workspaceRootName ?? "not opened"}
-          </span>
-          <span>
-            <strong>Global</strong>
-            {snapshot.globalRootLabel ?? "not available"}
-          </span>
+        {errorMessage ? <div className="extensions-manager__error">{errorMessage}</div> : null}
+
+        <div className="extensions-manager__body">
+          <div className="extensions-grid extensions-grid--header">
+            <div>名前</div>
+            <div>ワークスペース</div>
+            <div>グローバル</div>
+          </div>
+
+          {snapshot ? (
+            <>
+              {activeSection === "skills" ? (
+                <ExtensionSection
+                  emptyLabel="standalone skill はありません。"
+                  rows={skillRows.map((row) =>
+                    renderSkillRow(row, {
+                      busy,
+                      onDeleteWorkspace: (relativePath) =>
+                        runMutation(`delete-workspace-skill:${relativePath}`, () =>
+                          window.integralNotes.deleteWorkspaceExtensionItem({ relativePath })
+                        ),
+                      onOpenGlobal: (relativePath) => openGlobalItem("skill", { relativePath }),
+                      onOpenWorkspace: openWorkspaceDirectory,
+                      onStockWorkspace: (relativePath) =>
+                        runMutation(`stock-workspace-skill:${relativePath}`, () =>
+                          window.integralNotes.stockWorkspaceSkillOnGlobal({ relativePath })
+                        ),
+                      onDeleteGlobal: (relativePath) =>
+                        runMutation(`delete-global-skill:${relativePath}`, () =>
+                          window.integralNotes.deleteGlobalSkill({ relativePath })
+                        )
+                    })
+                  )}
+                />
+              ) : null}
+
+              {activeSection === "scripts" ? (
+                <ExtensionSection
+                  emptyLabel="standalone script はありません。"
+                  rows={scriptRows.map((row) =>
+                    renderScriptRow(row, {
+                      busy,
+                      onDeleteWorkspace: (relativePath) =>
+                        runMutation(`delete-workspace-script:${relativePath}`, () =>
+                          window.integralNotes.deleteWorkspaceExtensionItem({ relativePath })
+                        ),
+                      onImportGlobal: (relativePath) =>
+                        runMutation(`import-global-script:${relativePath}`, () =>
+                          window.integralNotes.importGlobalScriptToWorkspace({ relativePath })
+                        ),
+                      onOpenGlobal: (relativePath) => openGlobalItem("script", { relativePath }),
+                      onOpenWorkspace: (relativePath) => {
+                        context.onOpenWorkspaceFile(relativePath);
+                        context.onSetStatusMessage(`${relativePath} を開きました。`);
+                      },
+                      onStockWorkspace: (relativePath) =>
+                        runMutation(`stock-workspace-script:${relativePath}`, () =>
+                          window.integralNotes.stockWorkspaceScriptOnGlobal({ relativePath })
+                        ),
+                      onDeleteGlobal: (relativePath) =>
+                        runMutation(`delete-global-script:${relativePath}`, () =>
+                          window.integralNotes.deleteGlobalScript({ relativePath })
+                        )
+                    })
+                  )}
+                />
+              ) : null}
+
+              {activeSection === "runtime" ? (
+                <ExtensionSection
+                  emptyLabel="standalone runtime plugin はありません。"
+                  rows={snapshot.standaloneRuntimePlugins.map((runtime) =>
+                    renderRuntimeRow(runtime, {
+                      busy,
+                      onOpen: (pluginId) => openGlobalItem("runtime", { pluginId }),
+                      onUninstall: (pluginId) =>
+                        runMutation(`uninstall-runtime:${pluginId}`, () =>
+                          window.integralNotes.uninstallStandaloneRuntimePlugin({ pluginId })
+                        )
+                    })
+                  )}
+                />
+              ) : null}
+
+              {activeSection === "packages" ? (
+                <ExtensionSection
+                  emptyLabel="package はありません。"
+                  rows={snapshot.packages.map((packageItem) =>
+                    renderPackageRow(packageItem, {
+                      busy,
+                      onImport: (packageId) =>
+                        runMutation(`import-package:${packageId}`, () =>
+                          window.integralNotes.importExtensionPackage({ packageId })
+                        ),
+                      onInstallRepair: () =>
+                        runMutation("install-repair-package", () =>
+                          window.integralNotes.installExtensionPackage()
+                        ),
+                      onOpenGlobal: (packageId) => openGlobalItem("package", { packageId }),
+                      onOpenWorkspace: (packageId) =>
+                        openWorkspaceDirectory(`.packages/${packageId}`),
+                      onRemoveImport: (packageId) =>
+                        runMutation(`remove-package-import:${packageId}`, () =>
+                          window.integralNotes.removeExtensionPackageImport({ packageId })
+                        ),
+                      onUninstall: (packageId) =>
+                        runMutation(`uninstall-package:${packageId}`, () =>
+                          window.integralNotes.uninstallExtensionPackage({ packageId })
+                        )
+                    })
+                  )}
+                />
+              ) : null}
+            </>
+          ) : (
+            <div className="extensions-grid__empty">
+              {loading ? "拡張機能を読み込んでいます。" : "拡張機能情報を読み込めませんでした。"}
+            </div>
+          )}
         </div>
-      ) : null}
-
-      {errorMessage ? <div className="extensions-manager__error">{errorMessage}</div> : null}
-
-      <div className="extensions-grid extensions-grid--header">
-        <div>Type / Item</div>
-        <div>Current Workspace</div>
-        <div>Global</div>
       </div>
-
-      {snapshot ? (
-        <>
-          <ExtensionSection
-            emptyLabel="standalone skill はありません。"
-            rows={skillRows.map((row) =>
-              renderSkillRow(row, {
-                busy,
-                onDeleteWorkspace: (relativePath) =>
-                  runMutation(`delete-workspace-skill:${relativePath}`, () =>
-                    window.integralNotes.deleteWorkspaceExtensionItem({ relativePath })
-                  ),
-                onOpenGlobal: (relativePath) => openGlobalItem("skill", { relativePath }),
-                onOpenWorkspace: openWorkspaceDirectory,
-                onStockWorkspace: (relativePath) =>
-                  runMutation(`stock-workspace-skill:${relativePath}`, () =>
-                    window.integralNotes.stockWorkspaceSkillOnGlobal({ relativePath })
-                  ),
-                onDeleteGlobal: (relativePath) =>
-                  runMutation(`delete-global-skill:${relativePath}`, () =>
-                    window.integralNotes.deleteGlobalSkill({ relativePath })
-                  )
-              })
-            )}
-            title="Skills"
-          />
-
-          <ExtensionSection
-            emptyLabel="standalone script はありません。"
-            rows={scriptRows.map((row) =>
-              renderScriptRow(row, {
-                busy,
-                onDeleteWorkspace: (relativePath) =>
-                  runMutation(`delete-workspace-script:${relativePath}`, () =>
-                    window.integralNotes.deleteWorkspaceExtensionItem({ relativePath })
-                  ),
-                onImportGlobal: (relativePath) =>
-                  runMutation(`import-global-script:${relativePath}`, () =>
-                    window.integralNotes.importGlobalScriptToWorkspace({ relativePath })
-                  ),
-                onOpenGlobal: (relativePath) => openGlobalItem("script", { relativePath }),
-                onOpenWorkspace: (relativePath) => {
-                  context.onOpenWorkspaceFile(relativePath);
-                  context.onSetStatusMessage(`${relativePath} を開きました。`);
-                },
-                onStockWorkspace: (relativePath) =>
-                  runMutation(`stock-workspace-script:${relativePath}`, () =>
-                    window.integralNotes.stockWorkspaceScriptOnGlobal({ relativePath })
-                  ),
-                onDeleteGlobal: (relativePath) =>
-                  runMutation(`delete-global-script:${relativePath}`, () =>
-                    window.integralNotes.deleteGlobalScript({ relativePath })
-                  )
-              })
-            )}
-            title="Scripts"
-          />
-
-          <ExtensionSection
-            emptyLabel="standalone runtime plugin はありません。"
-            rows={snapshot.standaloneRuntimePlugins.map((runtime) =>
-              renderRuntimeRow(runtime, {
-                busy,
-                onOpen: (pluginId) => openGlobalItem("runtime", { pluginId }),
-                onUninstall: (pluginId) =>
-                  runMutation(`uninstall-runtime:${pluginId}`, () =>
-                    window.integralNotes.uninstallStandaloneRuntimePlugin({ pluginId })
-                  )
-              })
-            )}
-            title="Standalone Runtime"
-          />
-
-          <ExtensionSection
-            emptyLabel="package はありません。"
-            rows={snapshot.packages.map((packageItem) =>
-              renderPackageRow(packageItem, {
-                busy,
-                onImport: (packageId) =>
-                  runMutation(`import-package:${packageId}`, () =>
-                    window.integralNotes.importExtensionPackage({ packageId })
-                  ),
-                onInstallRepair: () =>
-                  runMutation("install-repair-package", () =>
-                    window.integralNotes.installExtensionPackage()
-                  ),
-                onOpenGlobal: (packageId) => openGlobalItem("package", { packageId }),
-                onOpenWorkspace: (packageId) =>
-                  openWorkspaceDirectory(`.packages/${packageId}`),
-                onRemoveImport: (packageId) =>
-                  runMutation(`remove-package-import:${packageId}`, () =>
-                    window.integralNotes.removeExtensionPackageImport({ packageId })
-                  ),
-                onUninstall: (packageId) =>
-                  runMutation(`uninstall-package:${packageId}`, () =>
-                    window.integralNotes.uninstallExtensionPackage({ packageId })
-                  )
-              })
-            )}
-            title="Packages"
-          />
-        </>
-      ) : (
-        <div className="extensions-grid__empty">
-          {loading ? "拡張機能を読み込んでいます。" : "拡張機能情報を読み込めませんでした。"}
-        </div>
-      )}
     </section>
+  );
+}
+
+function SectionIcon({ section }: { section: ExtensionSectionKey }): JSX.Element {
+  if (section === "skills") {
+    return (
+      <svg aria-hidden="true" className="extensions-manager__nav-icon" viewBox="0 0 16 16">
+        <path d="M8 2.4l1.7 3.4 3.8.6-2.75 2.65.65 3.75L8 11l-3.4 1.8.65-3.75L2.5 6.4l3.8-.6z" />
+      </svg>
+    );
+  }
+
+  if (section === "scripts") {
+    return (
+      <svg aria-hidden="true" className="extensions-manager__nav-icon" viewBox="0 0 16 16">
+        <path d="M5.4 4.2L2.6 8l2.8 3.8" />
+        <path d="M10.6 4.2L13.4 8l-2.8 3.8" />
+      </svg>
+    );
+  }
+
+  if (section === "runtime") {
+    return (
+      <svg aria-hidden="true" className="extensions-manager__nav-icon" viewBox="0 0 16 16">
+        <rect height="9" rx="1.5" width="9" x="3.5" y="3.5" />
+        <rect height="3.4" rx="0.8" width="3.4" x="6.3" y="6.3" />
+      </svg>
+    );
+  }
+
+  return (
+    <svg aria-hidden="true" className="extensions-manager__nav-icon" viewBox="0 0 16 16">
+      <path d="M8 2.6l4.9 2.7v5.4L8 13.4 3.1 10.7V5.3z" />
+      <path d="M3.1 5.3L8 8l4.9-2.7" />
+      <path d="M8 8v5.4" />
+    </svg>
   );
 }
 
 function ExtensionSection({
   emptyLabel,
-  rows,
-  title
+  rows
 }: {
   emptyLabel: string;
   rows: JSX.Element[];
-  title: string;
 }): JSX.Element {
   return (
     <section className="extensions-section">
-      <div className="extensions-section__title">{title}</div>
       {rows.length > 0 ? rows : <div className="extensions-grid__empty">{emptyLabel}</div>}
     </section>
   );
@@ -333,27 +404,26 @@ function renderSkillRow(
 ): JSX.Element {
   return (
     <div className="extensions-grid extensions-row" key={row.key}>
-      <ItemCell label={row.label} meta="skill" />
+      <ItemCell label={row.label} />
       <div className="extensions-cell">
         {row.workspace ? (
           <LocationPanel
             actions={[
               {
-                label: "Open",
+                label: "開く",
                 onClick: () => actions.onOpenWorkspace(row.workspace?.relativePath ?? "")
               },
               {
-                label: "Delete",
+                label: "削除",
                 onClick: () => actions.onDeleteWorkspace(row.workspace?.relativePath ?? "")
               },
               {
-                label: "Stock on Global",
+                label: "Global へストック",
                 onClick: () => actions.onStockWorkspace(row.workspace?.relativePath ?? "")
               }
             ]}
             disabled={actions.busy}
             item={row.workspace}
-            status="present"
           />
         ) : (
           <EmptyCell />
@@ -364,17 +434,16 @@ function renderSkillRow(
           <LocationPanel
             actions={[
               {
-                label: "Open",
+                label: "開く",
                 onClick: () => actions.onOpenGlobal(row.global?.relativePath ?? "")
               },
               {
-                label: "Delete",
+                label: "削除",
                 onClick: () => actions.onDeleteGlobal(row.global?.relativePath ?? "")
               }
             ]}
             disabled={actions.busy}
             item={row.global}
-            status="available"
           />
         ) : (
           <EmptyCell />
@@ -398,27 +467,26 @@ function renderScriptRow(
 ): JSX.Element {
   return (
     <div className="extensions-grid extensions-row" key={row.key}>
-      <ItemCell label={row.label} meta="script" />
+      <ItemCell label={row.label} />
       <div className="extensions-cell">
         {row.workspace ? (
           <ScriptPanel
             actions={[
               {
-                label: "Open",
+                label: "開く",
                 onClick: () => actions.onOpenWorkspace(row.workspace?.relativePath ?? "")
               },
               {
-                label: "Delete",
+                label: "削除",
                 onClick: () => actions.onDeleteWorkspace(row.workspace?.relativePath ?? "")
               },
               {
-                label: "Stock on Global",
+                label: "Global へストック",
                 onClick: () => actions.onStockWorkspace(row.workspace?.relativePath ?? "")
               }
             ]}
             disabled={actions.busy}
             script={row.workspace}
-            status="present"
           />
         ) : (
           <EmptyCell />
@@ -429,21 +497,20 @@ function renderScriptRow(
           <ScriptPanel
             actions={[
               {
-                label: "Open",
+                label: "開く",
                 onClick: () => actions.onOpenGlobal(row.global?.relativePath ?? "")
               },
               {
-                label: "Import",
+                label: "取り込む",
                 onClick: () => actions.onImportGlobal(row.global?.relativePath ?? "")
               },
               {
-                label: "Delete",
+                label: "削除",
                 onClick: () => actions.onDeleteGlobal(row.global?.relativePath ?? "")
               }
             ]}
             disabled={actions.busy}
             script={row.global}
-            status="stock"
           />
         ) : (
           <EmptyCell />
@@ -463,14 +530,11 @@ function renderRuntimeRow(
 ): JSX.Element {
   return (
     <div className="extensions-grid extensions-row" key={runtime.id}>
-      <ItemCell label={runtime.displayName} meta={`runtime / ${runtime.id}`} />
+      <ItemCell label={runtime.displayName} meta={runtime.id} />
       <EmptyCell />
       <div className="extensions-cell">
         <div className="extensions-location">
-          <div className="extensions-location__main">
-            <span className="extensions-status extensions-status--global">installed</span>
-            <code>{runtime.version}</code>
-          </div>
+          <code className="extensions-location__id">v{runtime.version}</code>
           <p className="extensions-location__path">{runtime.rootLabel ?? runtime.id}</p>
           <div className="extensions-location__details">
             <span>{runtime.blocksCount} blocks</span>
@@ -482,11 +546,11 @@ function renderRuntimeRow(
           <ActionList
             actions={[
               {
-                label: "Open",
+                label: "開く",
                 onClick: () => actions.onOpen(runtime.id)
               },
               {
-                label: "Uninstall",
+                label: "アンインストール",
                 onClick: () => actions.onUninstall(runtime.id)
               }
             ]}
@@ -511,43 +575,41 @@ function renderPackageRow(
   }
 ): JSX.Element {
   return (
-    <div className="extensions-grid extensions-row extensions-row--package" key={packageItem.id}>
-      <ItemCell label={packageItem.displayName} meta={`package / ${packageItem.id}`} />
+    <div className="extensions-grid extensions-row" key={packageItem.id}>
+      <ItemCell label={packageItem.displayName} meta={packageItem.id} />
       <div className="extensions-cell">
         {packageItem.workspace ? (
           <PackageSidePanel
             actions={[
               {
-                label: "Open",
+                label: "開く",
                 onClick: () => actions.onOpenWorkspace(packageItem.id)
               },
               ...(packageItem.global
                 ? [
                     {
-                      label: "Reimport",
+                      label: "再取り込み",
                       onClick: () => actions.onImport(packageItem.id)
                     }
                   ]
                 : []),
               {
-                label: "Remove Import",
+                label: "取り込み解除",
                 onClick: () => actions.onRemoveImport(packageItem.id)
               }
             ]}
             disabled={actions.busy}
             side={packageItem.workspace}
-            status="imported"
           />
         ) : packageItem.global ? (
           <ActionOnlyPanel
             actions={[
               {
-                label: "Import",
+                label: "取り込む",
                 onClick: () => actions.onImport(packageItem.id)
               }
             ]}
             disabled={actions.busy}
-            status="not imported"
           />
         ) : (
           <EmptyCell />
@@ -558,29 +620,27 @@ function renderPackageRow(
           <PackageSidePanel
             actions={[
               {
-                label: "Open",
+                label: "開く",
                 onClick: () => actions.onOpenGlobal(packageItem.id)
               },
               {
-                label: "Uninstall Package",
+                label: "アンインストール",
                 onClick: () => actions.onUninstall(packageItem.id)
               }
             ]}
             disabled={actions.busy}
             side={packageItem.global}
-            status="installed"
           />
         ) : (
           <ActionOnlyPanel
             actions={[
               {
-                label: "Install/Repair...",
+                label: "インストール/修復…",
                 onClick: actions.onInstallRepair
               }
             ]}
             disabled={actions.busy}
-            status="missing"
-            warning
+            warningLabel="Global に存在しません"
           />
         )}
       </div>
@@ -588,40 +648,31 @@ function renderPackageRow(
   );
 }
 
-function ItemCell({ label, meta }: { label: string; meta: string }): JSX.Element {
+function ItemCell({ label, meta }: { label: string; meta?: string }): JSX.Element {
   return (
     <div className="extensions-item-cell">
       <strong>{label}</strong>
-      <span>{meta}</span>
+      {meta ? <span>{meta}</span> : null}
     </div>
   );
 }
 
 function EmptyCell(): JSX.Element {
-  return (
-    <div className="extensions-cell extensions-cell--empty">
-      <span>-</span>
-    </div>
-  );
+  return <div className="extensions-cell extensions-cell--empty" />;
 }
 
 function LocationPanel({
   actions,
   disabled,
-  item,
-  status
+  item
 }: {
   actions: Array<{ label: string; onClick: () => void | Promise<void> }>;
   disabled: boolean;
   item: ExtensionSkillSummary;
-  status: string;
 }): JSX.Element {
   return (
     <div className="extensions-location">
-      <div className="extensions-location__main">
-        <span className="extensions-status">{status}</span>
-        <code>{item.id}</code>
-      </div>
+      <code className="extensions-location__id">{item.id}</code>
       <p className="extensions-location__path">{item.relativePath}</p>
       <ActionList actions={actions} disabled={disabled} />
     </div>
@@ -631,20 +682,15 @@ function LocationPanel({
 function ScriptPanel({
   actions,
   disabled,
-  script,
-  status
+  script
 }: {
   actions: Array<{ label: string; onClick: () => void | Promise<void> }>;
   disabled: boolean;
   script: ExtensionScriptSummary;
-  status: string;
 }): JSX.Element {
   return (
     <div className="extensions-location">
-      <div className="extensions-location__main">
-        <span className="extensions-status">{status}</span>
-        <code>{script.relativePath}</code>
-      </div>
+      <code className="extensions-location__id">{script.relativePath}</code>
       {script.callables.length > 0 ? (
         <div className="extensions-location__details">
           {script.callables.map((callable) => (
@@ -660,20 +706,15 @@ function ScriptPanel({
 function PackageSidePanel({
   actions,
   disabled,
-  side,
-  status
+  side
 }: {
   actions: Array<{ label: string; onClick: () => void | Promise<void> }>;
   disabled: boolean;
   side: NonNullable<ExtensionPackageSummary["global"]>;
-  status: string;
 }): JSX.Element {
   return (
     <div className="extensions-location">
-      <div className="extensions-location__main">
-        <span className="extensions-status">{status}</span>
-        <code>{side.version}</code>
-      </div>
+      <code className="extensions-location__id">v{side.version}</code>
       <p className="extensions-location__path">{side.rootLabel}</p>
       <PackageDetails side={side} />
       <ActionList actions={actions} disabled={disabled} />
@@ -684,22 +725,16 @@ function PackageSidePanel({
 function ActionOnlyPanel({
   actions,
   disabled,
-  status,
-  warning
+  warningLabel
 }: {
   actions: Array<{ label: string; onClick: () => void | Promise<void> }>;
   disabled: boolean;
-  status: string;
-  warning?: boolean;
+  warningLabel?: string;
 }): JSX.Element {
   return (
     <div className="extensions-location">
-      <div className="extensions-location__main">
-        <span className={`extensions-status${warning ? " extensions-status--warning" : ""}`}>
-          {status}
-        </span>
-      </div>
-      <ActionList actions={actions} disabled={disabled} />
+      {warningLabel ? <span className="extensions-warning">{warningLabel}</span> : null}
+      <ActionList actions={actions} disabled={disabled} standalone />
     </div>
   );
 }
@@ -744,13 +779,15 @@ function ValueList({ values }: { values: readonly string[] }): JSX.Element {
 
 function ActionList({
   actions,
-  disabled
+  disabled,
+  standalone
 }: {
   actions: Array<{ label: string; onClick: () => void | Promise<void> }>;
   disabled: boolean;
+  standalone?: boolean;
 }): JSX.Element {
   return (
-    <div className="extensions-actions">
+    <div className={`extensions-actions${standalone ? " extensions-actions--standalone" : ""}`}>
       {actions.map((action) => (
         <button
           className="button button--ghost"
