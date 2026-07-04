@@ -36,6 +36,7 @@ import { AiSkillCompletionList } from "./AiSkillCompletionList";
 interface AIChatPanelProps {
   contextRelativePath: string | null;
   noteOverrides: Record<string, string>;
+  onWorkspaceFilesUpdated: (relativePaths: readonly string[], statusMessage?: string) => void;
   selectedEntryPaths: string[];
   workspaceRevision: number;
   workspaceRootName: string | null;
@@ -45,9 +46,12 @@ interface AiSkillCompletionState extends AiSkillTextTrigger {
   selectedIndex: number;
 }
 
+const MAX_LIVE_TOOL_TRACE_ENTRIES = 30;
+
 export function AIChatPanel({
   contextRelativePath,
   noteOverrides,
+  onWorkspaceFilesUpdated,
   selectedEntryPaths,
   workspaceRevision,
   workspaceRootName
@@ -225,7 +229,9 @@ export function AIChatPanel({
           break;
         case "tool-trace":
           if (event.toolTrace?.length) {
-            setStreamingToolTrace((current) => [...current, ...(event.toolTrace ?? [])]);
+            setStreamingToolTrace((current) =>
+              [...current, ...(event.toolTrace ?? [])].slice(-MAX_LIVE_TOOL_TRACE_ENTRIES)
+            );
           }
           break;
         case "error":
@@ -274,6 +280,10 @@ export function AIChatPanel({
         return "Direct Runtime";
       case "gateway":
         return "Gateway Runtime";
+      case "claude-agent-sdk":
+        return "Claude Agent SDK";
+      case "codex-sdk":
+        return "Codex SDK";
       default:
         return "Stub Runtime";
     }
@@ -552,6 +562,13 @@ export function AIChatPanel({
         ),
         ...result.messages
       ];
+
+      if (result.updatedWorkspaceRelativePaths.length > 0) {
+        onWorkspaceFilesUpdated(
+          result.updatedWorkspaceRelativePaths,
+          "AI Chat が workspace file を更新しました"
+        );
+      }
 
       setMessages(finalMessages);
       try {

@@ -21,7 +21,7 @@ import {
   parseSimpleYamlDocument,
   serializeSimpleYamlDocument,
   type SimpleYamlObject
-} from "./simpleYaml";
+} from "../shared/simpleYaml";
 
 export const INTEGRAL_BLOCK_LANGUAGE = "itg-notes";
 export const GENERAL_ANALYSIS_PLUGIN_ID = "general-analysis";

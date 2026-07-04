@@ -3907,6 +3907,12 @@ export function App(): JSX.Element {
         onPluginRuntimeChanged: synchronizePluginRuntime,
         onRefreshWorkspace: refreshWorkspace,
         onSetStatusMessage: setStatusMessage,
+        onWorkspaceFilesUpdated: (relativePaths, statusMessage) => {
+          void reloadWorkspaceTabsFromDisk(relativePaths);
+          if (statusMessage) {
+            setStatusMessage(statusMessage);
+          }
+        },
         selectedEntryPaths: Array.from(selectedEntryPaths).sort((left, right) =>
           left.localeCompare(right)
         ),

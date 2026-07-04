@@ -34,9 +34,25 @@ import {
   validateMarkdownDocument,
   type MarkdownValidationIssue
 } from "../shared/markdownValidation";
+import {
+  applyIntegralExecutionResultToMarkdown,
+  extractMarkdownImageTargets,
+  findIntegralBlockById,
+  serializeIntegralBlockContent,
+  toIntegralCodeBlock
+} from "../shared/integralBlockMarkdown";
+import {
+  createInitialIntegralBlock,
+  normalizeIntegralParams,
+  type IntegralBlockDocument,
+  type IntegralBlockTypeDefinition
+} from "../shared/integral";
 import type { IntegralWorkspaceService } from "./integralWorkspaceService";
 import { getIntegralNotesGlobalSkillRootPaths } from "./pathTokens";
-import { listExportedPackageSkillRootPaths } from "./packageService";
+import {
+  importPackageScriptsForPythonBlock,
+  listExportedPackageSkillRootPaths
+} from "./packageService";
 import { WorkspaceVisualRenderService } from "./workspaceVisualRenderService";
 import { WorkspaceService } from "./workspaceService";
 
@@ -77,6 +93,14 @@ const SKIPPED_WORKSPACE_DIRECTORIES = new Set([
   "out"
 ]);
 const TOOL_LOOP_MAX_STEPS = 50;
+const CLAUDE_AGENT_SDK_MAX_TURNS_PER_STEP = 100;
+const EXTERNAL_SDK_PROMPT_CHAR_BUDGET = 850_000;
+const EXTERNAL_SDK_TRANSCRIPT_CHAR_BUDGET = 220_000;
+const EXTERNAL_SDK_TRANSCRIPT_ENTRY_CHAR_BUDGET = 36_000;
+const EXTERNAL_SDK_TOOL_RESULTS_CHAR_BUDGET = 80_000;
+const EXTERNAL_SDK_TOOL_STRING_CHAR_BUDGET = 8_000;
+const EXTERNAL_SDK_TOOL_ARRAY_ITEM_BUDGET = 20;
+const EXTERNAL_SDK_TOOL_OBJECT_KEY_BUDGET = 60;
 const WORKSPACE_MOUNT_PATH = "/workspace";
 const MODEL_IMAGE_THUMBNAIL_MAX_EDGE = 512;
 const MODEL_IMAGE_THUMBNAIL_MAX_BYTES = 120_000;
@@ -175,7 +199,63 @@ export type AiAgentExecutionRuntime =
       apiKey: string;
       mode: "openai-direct";
       modelId: string;
+    }
+  | {
+      apiKey?: string | null;
+      mode: "claude-agent-sdk";
+      modelId: string;
+      sdkModelId: string | null;
+      secretSource?: string;
+      workspaceRootPath: string | null;
+    }
+  | {
+      apiKey?: string | null;
+      mode: "codex-sdk";
+      modelId: string;
+      sdkModelId: string | null;
+      secretSource?: string;
+      workspaceRootPath: string | null;
     };
+
+type AiLanguageModelRuntime = Extract<
+  AiAgentExecutionRuntime,
+  { mode: "anthropic-direct" | "gateway" | "openai-direct" }
+>;
+
+type ExternalSdkRuntime = Extract<
+  AiAgentExecutionRuntime,
+  { mode: "claude-agent-sdk" | "codex-sdk" }
+>;
+
+interface ExternalSdkToolCall {
+  input: unknown;
+  name: string;
+}
+
+interface ExternalSdkToolResult {
+  input: unknown;
+  output: unknown;
+  status: "error" | "success";
+  toolName: string;
+}
+
+interface ExternalSdkTranscriptEntry {
+  role: "assistant" | "tool" | "user";
+  text: string;
+  toolCalls?: ExternalSdkToolCall[];
+  toolResults?: ExternalSdkToolResult[];
+}
+
+interface ExternalSdkTurnResponse {
+  text: string;
+  toolCalls: ExternalSdkToolCall[];
+}
+
+interface ExternalSdkToolSpec {
+  description: string;
+  inputSchema: Record<string, unknown>;
+  name: string;
+}
 
 export class AiAgentService {
   constructor(
@@ -203,9 +283,23 @@ export class AiAgentService {
   }): Promise<{
     diagnostics: AiChatMessageDiagnostics;
     text: string;
+    updatedWorkspaceRelativePaths: string[];
   }> {
-    const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const toolContext = await this.createToolContext(context, hostCommand);
+    const messages = history.map(toModelMessage).filter(isDefined);
+
+    if (isExternalSdkRuntime(runtime)) {
+      return this.runExternalSdkAgent({
+        instructions: buildAgentInstructions(context, toolContext, systemPrompt),
+        maxSteps: TOOL_LOOP_MAX_STEPS,
+        messages,
+        runtime,
+        stream,
+        tools: toolContext.tools
+      });
+    }
+
+    const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const tools = {
       ...toolContext.tools,
       ...(providerBuiltInTools?.tools ?? {})
@@ -222,7 +316,6 @@ export class AiAgentService {
       stopWhen: stepCountIs(TOOL_LOOP_MAX_STEPS),
       tools
     });
-    const messages = history.map(toModelMessage).filter(isDefined);
 
     if (stream) {
       return this.runStreamingAgent({
@@ -254,7 +347,8 @@ export class AiAgentService {
         stepCount: result.steps.length,
         toolTrace
       },
-      text: responseText
+      text: responseText,
+      updatedWorkspaceRelativePaths: collectUpdatedWorkspaceRelativePaths(result.steps)
     };
   }
 
@@ -285,8 +379,8 @@ export class AiAgentService {
   }): Promise<{
     diagnostics: AiChatMessageDiagnostics;
     text: string;
+    updatedWorkspaceRelativePaths: string[];
   }> {
-    const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const toolContext = useWorkspaceTools
       ? await this.createToolContext(context, hostCommand, workspaceToolPolicy)
       : {
@@ -295,6 +389,30 @@ export class AiAgentService {
           tools: {},
           workspaceMounted: false
         };
+    const baseTools = {
+      ...toolContext.tools,
+      ...(extraTools ?? {})
+    };
+    const messages: ModelMessage[] = [
+      {
+        content: prompt,
+        role: "user"
+      }
+    ];
+
+    if (isExternalSdkRuntime(runtime)) {
+      return this.runExternalSdkAgent({
+        instructions: buildTaskInstructions(instructions, context, toolContext),
+        maxSteps,
+        messages,
+        runtime,
+        stream,
+        terminalToolNames,
+        tools: baseTools
+      });
+    }
+
+    const { model, providerBuiltInTools, providerOptions } = this.createLanguageModel(runtime);
     const tools = {
       ...toolContext.tools,
       ...(providerBuiltInTools?.tools ?? {}),
@@ -319,12 +437,6 @@ export class AiAgentService {
       stopWhen,
       tools
     });
-    const messages: ModelMessage[] = [
-      {
-        content: prompt,
-        role: "user"
-      }
-    ];
 
     if (stream) {
       return this.runStreamingAgent({
@@ -356,7 +468,8 @@ export class AiAgentService {
         stepCount: result.steps.length,
         toolTrace
       },
-      text: responseText
+      text: responseText,
+      updatedWorkspaceRelativePaths: collectUpdatedWorkspaceRelativePaths(result.steps)
     };
   }
 
@@ -373,6 +486,7 @@ export class AiAgentService {
   }): Promise<{
     diagnostics: AiChatMessageDiagnostics;
     text: string;
+    updatedWorkspaceRelativePaths: string[];
   }> {
     const result = await agent.stream({
       messages,
@@ -426,12 +540,138 @@ export class AiAgentService {
         stepCount: steps.length,
         toolTrace
       },
-      text: finalResponseText
+      text: finalResponseText,
+      updatedWorkspaceRelativePaths: collectUpdatedWorkspaceRelativePaths(steps as any)
+    };
+  }
+
+  private async runExternalSdkAgent({
+    instructions,
+    maxSteps,
+    messages,
+    runtime,
+    stream,
+    terminalToolNames,
+    tools
+  }: {
+    instructions: string;
+    maxSteps: number;
+    messages: ModelMessage[];
+    runtime: ExternalSdkRuntime;
+    stream?: AiAgentStreamCallbacks;
+    terminalToolNames?: readonly string[];
+    tools: ToolSet;
+  }): Promise<{
+    diagnostics: AiChatMessageDiagnostics;
+    text: string;
+    updatedWorkspaceRelativePaths: string[];
+  }> {
+    const toolSpecs = buildExternalSdkToolSpecs(tools);
+    const responseSchema = buildExternalSdkTurnResponseSchema(toolSpecs);
+    const transcript = modelMessagesToExternalTranscript(messages);
+    const allToolTrace: AiChatToolTraceEntry[] = [];
+    const allToolResults: ExternalSdkToolResult[] = [];
+    let finishReason: string | null = "stop";
+    let lastResponseText = "";
+    let executedSteps = 0;
+
+    for (let stepNumber = 1; stepNumber <= maxSteps; stepNumber += 1) {
+      executedSteps = stepNumber;
+
+      if (stepNumber > 1) {
+        stream?.onTextReset?.();
+      }
+
+      const turnResponse = await runExternalSdkTurn({
+        instructions,
+        responseSchema,
+        runtime,
+        toolSpecs,
+        transcript
+      });
+      const responseText = turnResponse.text.trim();
+      lastResponseText = responseText;
+
+      if (responseText.length > 0) {
+        stream?.onTextDelta?.(responseText);
+      }
+
+      const toolCalls = turnResponse.toolCalls;
+
+      if (toolCalls.length === 0) {
+        finishReason = "stop";
+        break;
+      }
+
+      const toolResults = await executeExternalSdkToolCalls({
+        stepNumber,
+        toolCalls,
+        tools
+      });
+      allToolResults.push(...toolResults);
+      const toolTrace = toolResults.map((result) => ({
+        inputSummary: summarizeToolInput(result.toolName, result.input),
+        outputSummary: summarizeToolOutput(result.toolName, result.output),
+        status: result.status,
+        stepNumber,
+        toolName: result.toolName
+      }));
+
+      if (toolTrace.length > 0) {
+        stream?.onToolTrace?.(toolTrace);
+        allToolTrace.push(...toolTrace);
+      }
+
+      transcript.push({
+        role: "assistant",
+        text: responseText,
+        toolCalls
+      });
+      transcript.push({
+        role: "tool",
+        text: formatExternalSdkToolResultsForTranscript(toolResults),
+        toolResults
+      });
+
+      if (
+        terminalToolNames?.some((toolName) =>
+          toolResults.some((result) => result.toolName === toolName && result.status === "success")
+        )
+      ) {
+        finishReason = "terminal-tool";
+        break;
+      }
+
+      finishReason = "tool-calls";
+    }
+
+    if (finishReason === "tool-calls" && executedSteps >= maxSteps) {
+      finishReason = "tool-call-loop-max-steps";
+    }
+
+    const responseText =
+      lastResponseText.length > 0 ? lastResponseText : buildFallbackAssistantText(allToolTrace, finishReason);
+
+    if (responseText.length === 0) {
+      throw new Error("External AI SDK returned no assistant text.");
+    }
+
+    return {
+      diagnostics: {
+        finishReason,
+        modelId: runtime.sdkModelId ?? runtime.modelId,
+        stepCount: executedSteps,
+        toolTrace: allToolTrace
+      },
+      text: responseText,
+      updatedWorkspaceRelativePaths: collectUpdatedWorkspaceRelativePaths([
+        { toolResults: allToolResults }
+      ])
     };
   }
 
   private createLanguageModel(
-    runtime: AiAgentExecutionRuntime
+    runtime: AiLanguageModelRuntime
   ): {
     model: LanguageModel;
     providerBuiltInTools?: AiProviderBuiltInToolInfo;
@@ -549,6 +789,785 @@ export class AiAgentService {
   }
 }
 
+function isExternalSdkRuntime(runtime: AiAgentExecutionRuntime): runtime is ExternalSdkRuntime {
+  return runtime.mode === "claude-agent-sdk" || runtime.mode === "codex-sdk";
+}
+
+function buildExternalSdkToolSpecs(tools: ToolSet): ExternalSdkToolSpec[] {
+  return Object.entries(tools)
+    .map(([name, toolDefinition]) => {
+      const description =
+        typeof (toolDefinition as any).description === "string"
+          ? (toolDefinition as any).description
+          : "";
+      const inputSchema = toExternalSdkJsonSchema((toolDefinition as any).inputSchema);
+
+      return {
+        description,
+        inputSchema,
+        name
+      };
+    })
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function toExternalSdkJsonSchema(inputSchema: unknown): Record<string, unknown> {
+  if (isRecord(inputSchema) && typeof inputSchema.toJSONSchema === "function") {
+    return normalizeJsonSchemaRecord(inputSchema.toJSONSchema());
+  }
+
+  try {
+    return normalizeJsonSchemaRecord(z.toJSONSchema(inputSchema as any));
+  } catch {
+    return {
+      additionalProperties: true,
+      type: "object"
+    };
+  }
+}
+
+function normalizeJsonSchemaRecord(value: unknown): Record<string, unknown> {
+  return isRecord(value)
+    ? value
+    : {
+        additionalProperties: true,
+        type: "object"
+      };
+}
+
+function buildExternalSdkTurnResponseSchema(
+  toolSpecs: readonly ExternalSdkToolSpec[]
+): Record<string, unknown> {
+  const toolNames =
+    toolSpecs.length > 0 ? toolSpecs.map((spec) => spec.name) : ["__no_tool__"];
+
+  return {
+    additionalProperties: false,
+    properties: {
+      text: {
+        type: "string"
+      },
+      tool_calls: {
+        items: {
+          additionalProperties: false,
+          properties: {
+            input_json: {
+              description:
+                "JSON object string for the tool input. Use {} when the tool takes no input.",
+              type: "string"
+            },
+            name: {
+              enum: toolNames,
+              type: "string"
+            }
+          },
+          required: ["name", "input_json"],
+          type: "object"
+        },
+        type: "array"
+      }
+    },
+    required: ["text", "tool_calls"],
+    type: "object"
+  };
+}
+
+async function runExternalSdkTurn({
+  instructions,
+  responseSchema,
+  runtime,
+  toolSpecs,
+  transcript
+}: {
+  instructions: string;
+  responseSchema: Record<string, unknown>;
+  runtime: ExternalSdkRuntime;
+  toolSpecs: readonly ExternalSdkToolSpec[];
+  transcript: readonly ExternalSdkTranscriptEntry[];
+}): Promise<ExternalSdkTurnResponse> {
+  const prompt = buildExternalSdkPrompt({
+    instructions,
+    runtime,
+    toolSpecs,
+    transcript
+  });
+  const rawResponse =
+    runtime.mode === "claude-agent-sdk"
+      ? await runClaudeAgentSdkTurn(runtime, prompt, responseSchema)
+      : await runCodexSdkTurn(runtime, prompt, responseSchema);
+
+  return normalizeExternalSdkTurnResponse(rawResponse);
+}
+
+async function runClaudeAgentSdkTurn(
+  runtime: Extract<ExternalSdkRuntime, { mode: "claude-agent-sdk" }>,
+  prompt: string,
+  responseSchema: Record<string, unknown>
+): Promise<unknown> {
+  const { query } = await importEsmModule<typeof import("@anthropic-ai/claude-agent-sdk")>(
+    "@anthropic-ai/claude-agent-sdk"
+  );
+  const sdkWorkingDirectory = await prepareExternalSdkWorkingDirectory(runtime.workspaceRootPath);
+  const resultStream = query({
+    prompt,
+    options: {
+      allowedTools: [],
+      cwd: sdkWorkingDirectory,
+      disallowedTools: ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write"],
+      env: buildExternalSdkLocalAuthEnv({
+        CLAUDE_AGENT_SDK_CLIENT_APP: "integralnotes-ai-chat/0.1.0"
+      }),
+      maxTurns: CLAUDE_AGENT_SDK_MAX_TURNS_PER_STEP,
+      model: runtime.sdkModelId ?? undefined,
+      outputFormat: {
+        schema: responseSchema,
+        type: "json_schema"
+      },
+      permissionMode: "dontAsk",
+      persistSession: false,
+      tools: []
+    }
+  });
+  let finalResult: unknown = null;
+  const errors: string[] = [];
+
+  try {
+    for await (const message of resultStream) {
+      if (!isRecord(message) || message.type !== "result") {
+        continue;
+      }
+
+      if (message.subtype === "success") {
+        finalResult = message.structured_output ?? message.result ?? null;
+        continue;
+      }
+
+      if (Array.isArray(message.errors)) {
+        errors.push(...message.errors.filter((item): item is string => typeof item === "string"));
+      }
+    }
+  } catch (error) {
+    const message = toStreamErrorMessage(error);
+
+    if (/maximum number of turns|error_max_turns/iu.test(message)) {
+      throw new Error(
+        `Claude Agent SDK reached its per-step turn limit (${CLAUDE_AGENT_SDK_MAX_TURNS_PER_STEP}) before returning structured output. ${message}`
+      );
+    }
+
+    throw error;
+  }
+
+  if (finalResult === null) {
+    throw new Error(
+      errors.length > 0
+        ? `Claude Agent SDK request failed: ${errors.join("; ")}`
+        : "Claude Agent SDK returned no result."
+    );
+  }
+
+  return finalResult;
+}
+
+async function runCodexSdkTurn(
+  runtime: Extract<ExternalSdkRuntime, { mode: "codex-sdk" }>,
+  prompt: string,
+  responseSchema: Record<string, unknown>
+): Promise<unknown> {
+  const { Codex } = await importEsmModule<typeof import("@openai/codex-sdk")>(
+    "@openai/codex-sdk"
+  );
+  const codex = new Codex({
+    env: buildExternalSdkLocalAuthEnv()
+  });
+  const sdkWorkingDirectory = await prepareExternalSdkWorkingDirectory(runtime.workspaceRootPath);
+  const thread = codex.startThread({
+    approvalPolicy: "never",
+    model: runtime.sdkModelId ?? undefined,
+    networkAccessEnabled: false,
+    sandboxMode: "read-only",
+    skipGitRepoCheck: true,
+    workingDirectory: sdkWorkingDirectory
+  });
+  const turn = await thread.run(prompt, {
+    outputSchema: responseSchema
+  });
+
+  return turn.finalResponse;
+}
+
+async function prepareExternalSdkWorkingDirectory(
+  workspaceRootPath: string | null
+): Promise<string> {
+  const workspaceKey = workspaceRootPath
+    ? createHash("sha1").update(path.resolve(workspaceRootPath)).digest("hex").slice(0, 12)
+    : "no-workspace";
+  const directoryPath = path.join(
+    os.tmpdir(),
+    "integralnotes-ai-chat-sdk-cwd",
+    workspaceKey
+  );
+
+  await fs.mkdir(directoryPath, { recursive: true });
+  return directoryPath;
+}
+
+const EXTERNAL_SDK_BLOCKED_API_ENV_KEYS = new Set([
+  "AI_GATEWAY_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "CODEX_API_KEY",
+  "OPENAI_API_KEY",
+  "VERCEL_OIDC_TOKEN"
+]);
+
+function buildExternalSdkLocalAuthEnv(
+  overrides: Record<string, string | undefined> = {}
+): Record<string, string> {
+  const env: Record<string, string> = {};
+
+  for (const [key, value] of Object.entries(process.env)) {
+    if (EXTERNAL_SDK_BLOCKED_API_ENV_KEYS.has(key.toUpperCase())) {
+      continue;
+    }
+
+    if (typeof value === "string") {
+      env[key] = value;
+    }
+  }
+
+  for (const [key, value] of Object.entries(overrides)) {
+    if (typeof value === "string" && value.length > 0) {
+      env[key] = value;
+    }
+  }
+
+  return env;
+}
+
+function normalizeExternalSdkTurnResponse(value: unknown): ExternalSdkTurnResponse {
+  const parsedValue = typeof value === "string" ? parseExternalSdkJsonResponse(value) : value;
+
+  if (!isRecord(parsedValue)) {
+    throw new Error("External AI SDK returned a response that was not a JSON object.");
+  }
+
+  const text = typeof parsedValue.text === "string" ? parsedValue.text : "";
+  const rawToolCalls = Array.isArray(parsedValue.tool_calls) ? parsedValue.tool_calls : [];
+
+  return {
+    text,
+    toolCalls: rawToolCalls
+      .map((item): ExternalSdkToolCall | null => {
+        if (!isRecord(item) || typeof item.name !== "string") {
+          return null;
+        }
+
+        const name = item.name.trim();
+
+        if (name.length === 0 || name === "__no_tool__") {
+          return null;
+        }
+
+        return {
+          input: parseExternalSdkToolInputJson(item),
+          name
+        };
+      })
+      .filter(isDefined)
+  };
+}
+
+function parseExternalSdkToolInputJson(item: Record<string, any>): unknown {
+  if (typeof item.input_json === "string") {
+    const trimmed = item.input_json.trim();
+
+    if (trimmed.length === 0) {
+      return {};
+    }
+
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isRecord(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  return item.input ?? {};
+}
+
+function parseExternalSdkJsonResponse(text: string): unknown {
+  const trimmed = text.trim();
+  const fencedMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
+  const jsonText = fencedMatch ? fencedMatch[1].trim() : trimmed;
+
+  try {
+    return JSON.parse(jsonText);
+  } catch (error) {
+    throw new Error(`External AI SDK returned invalid JSON: ${toStreamErrorMessage(error)}`);
+  }
+}
+
+function buildExternalSdkPrompt({
+  instructions,
+  runtime,
+  toolSpecs,
+  transcript
+}: {
+  instructions: string;
+  runtime: ExternalSdkRuntime;
+  toolSpecs: readonly ExternalSdkToolSpec[];
+  transcript: readonly ExternalSdkTranscriptEntry[];
+}): string {
+  const providerLabel =
+    runtime.mode === "claude-agent-sdk" ? "Claude Agent SDK" : "Codex SDK";
+  const toolSpecsText = JSON.stringify(compactExternalSdkToolSpecs(toolSpecs), null, 2);
+  const buildPrompt = (transcriptBudget: number): string => [
+    "# IntegralNotes AI Chat Instructions",
+    instructions.trim(),
+    "",
+    "# SDK Boundary",
+    `You are running through ${providerLabel}. Use this SDK only as the reasoning and planning engine for IntegralNotes.`,
+    "Do not rely on SDK built-in file read, file edit, shell, or command tools.",
+    "The SDK process working directory is intentionally isolated from the real workspace.",
+    "If you need workspace inspection, file persistence, rendering, command execution, or insertion, request one of the IntegralNotes tools listed below through tool_calls.",
+    "All real workspace reads, file writes, and host commands must go through IntegralNotes tools so the app can validate, persist, and ask for approval.",
+    "When a tool result contains `agentFeedback`, treat it as a correction instruction for your next tool call. Prefer retrying with corrected tool input when the task is still achievable; do not switch to a manual fallback only because one tool call returned a correctable error.",
+    "",
+    "# Available IntegralNotes Tools",
+    toolSpecsText,
+    "",
+    "# Conversation Transcript",
+    formatExternalSdkTranscript(transcript, transcriptBudget),
+    "",
+    "# Response Contract",
+    "Return exactly one JSON object matching the provided schema.",
+    "`text` is the assistant text visible to the user for this turn.",
+    "`tool_calls` is an array of IntegralNotes tool calls to execute before the final answer. Use [] when no tool is needed.",
+    "Each tool call must use an exact tool `name` from Available IntegralNotes Tools.",
+    "Each tool call must set `input_json` to a JSON object string matching that tool schema, for example \"{\\\"path\\\":\\\"README.md\\\"}\".",
+    "Do not wrap the JSON in Markdown fences."
+  ].join("\n");
+
+  let prompt = buildPrompt(EXTERNAL_SDK_TRANSCRIPT_CHAR_BUDGET);
+
+  if (prompt.length <= EXTERNAL_SDK_PROMPT_CHAR_BUDGET) {
+    return prompt;
+  }
+
+  const overflow = prompt.length - EXTERNAL_SDK_PROMPT_CHAR_BUDGET;
+  const nextBudget = Math.max(24_000, EXTERNAL_SDK_TRANSCRIPT_CHAR_BUDGET - overflow - 8_000);
+  prompt = buildPrompt(nextBudget);
+
+  if (prompt.length <= EXTERNAL_SDK_PROMPT_CHAR_BUDGET) {
+    return prompt;
+  }
+
+  return truncateExternalSdkText(prompt, EXTERNAL_SDK_PROMPT_CHAR_BUDGET);
+}
+
+function modelMessagesToExternalTranscript(messages: readonly ModelMessage[]): ExternalSdkTranscriptEntry[] {
+  return messages.map((message) => ({
+    role: message.role === "assistant" ? "assistant" : "user",
+    text: modelMessageContentToText((message as any).content)
+  }));
+}
+
+function modelMessageContentToText(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+
+  if (!Array.isArray(content)) {
+    return "";
+  }
+
+  return content
+    .map((part) => {
+      if (isRecord(part) && part.type === "text" && typeof part.text === "string") {
+        return part.text;
+      }
+
+      if (isRecord(part) && part.type === "image") {
+        return "[image attachment omitted for external SDK runtime]";
+      }
+
+      return "";
+    })
+    .filter((part) => part.trim().length > 0)
+    .join("\n");
+}
+
+function formatExternalSdkTranscript(
+  transcript: readonly ExternalSdkTranscriptEntry[],
+  maxChars: number = EXTERNAL_SDK_TRANSCRIPT_CHAR_BUDGET
+): string {
+  if (transcript.length === 0) {
+    return "(empty)";
+  }
+
+  const entries: string[] = [];
+  let remainingChars = Math.max(1_000, maxChars);
+  let omittedCount = 0;
+
+  for (let index = transcript.length - 1; index >= 0; index -= 1) {
+    const formattedEntry = formatExternalSdkTranscriptEntry(transcript[index]!, index, remainingChars);
+    const entryLength = formattedEntry.length + (entries.length > 0 ? 2 : 0);
+
+    if (entryLength > remainingChars && entries.length > 0) {
+      omittedCount = index + 1;
+      break;
+    }
+
+    entries.unshift(formattedEntry);
+    remainingChars -= Math.min(entryLength, remainingChars);
+
+    if (remainingChars <= 0) {
+      omittedCount = index;
+      break;
+    }
+  }
+
+  if (omittedCount > 0) {
+    entries.unshift(
+      [
+        `## Earlier transcript omitted`,
+        `${omittedCount} older message(s) were omitted to stay within the external SDK input limit.`,
+        "Use workspace tools to re-read any omitted file evidence if needed."
+      ].join("\n")
+    );
+  }
+
+  return entries.join("\n\n");
+}
+
+function formatExternalSdkTranscriptEntry(
+  entry: ExternalSdkTranscriptEntry,
+  index: number,
+  maxChars: number
+): string {
+  const lines = [`## ${index + 1}. ${entry.role}`];
+  const text = entry.text.trim();
+
+  if (text.length > 0) {
+    lines.push(truncateExternalSdkText(text, EXTERNAL_SDK_TRANSCRIPT_ENTRY_CHAR_BUDGET));
+  }
+
+  if (entry.toolCalls && entry.toolCalls.length > 0) {
+    lines.push("");
+    lines.push("Requested tool calls:");
+    lines.push(truncateExternalSdkText(JSON.stringify(entry.toolCalls, null, 2), 12_000));
+  }
+
+  if (entry.toolResults && entry.toolResults.length > 0) {
+    lines.push("");
+    lines.push("Tool results:");
+    lines.push(formatExternalSdkToolResultsForTranscript(entry.toolResults));
+  }
+
+  return truncateExternalSdkText(lines.join("\n"), Math.max(1_000, maxChars));
+}
+
+async function executeExternalSdkToolCalls({
+  stepNumber,
+  toolCalls,
+  tools
+}: {
+  stepNumber: number;
+  toolCalls: readonly ExternalSdkToolCall[];
+  tools: ToolSet;
+}): Promise<ExternalSdkToolResult[]> {
+  const results: ExternalSdkToolResult[] = [];
+
+  for (const [index, toolCall] of toolCalls.entries()) {
+    const toolDefinition = tools[toolCall.name] as
+      | {
+          execute?: (input: unknown, options?: unknown) => Promise<unknown> | unknown;
+          inputSchema?: unknown;
+        }
+      | undefined;
+
+    if (!toolDefinition?.execute) {
+      results.push({
+        input: toolCall.input,
+        output: { error: `Unknown IntegralNotes tool: ${toolCall.name}` },
+        status: "error",
+        toolName: toolCall.name
+      });
+      continue;
+    }
+
+    try {
+      const parsedInput = parseExternalSdkToolInput(
+        toolCall.name,
+        toolDefinition.inputSchema,
+        toolCall.input
+      );
+      const output = await toolDefinition.execute(parsedInput, {
+        toolCallId: `external-sdk-${stepNumber}-${index + 1}`,
+        toolName: toolCall.name
+      });
+
+      results.push({
+        input: parsedInput,
+        output,
+        status: determineToolTraceStatus(toolCall.name, output),
+        toolName: toolCall.name
+      });
+    } catch (error) {
+      results.push({
+        input: toolCall.input,
+        output: { error: toStreamErrorMessage(error) },
+        status: "error",
+        toolName: toolCall.name
+      });
+    }
+  }
+
+  return results;
+}
+
+function parseExternalSdkToolInput(
+  toolName: string,
+  inputSchema: unknown,
+  input: unknown
+): unknown {
+  const normalizedInput = normalizeExternalSdkToolInput(toolName, input);
+
+  if (isRecord(inputSchema) && typeof inputSchema.safeParse === "function") {
+    const parsed = inputSchema.safeParse(normalizedInput);
+
+    if (!parsed.success) {
+      throw new Error(`Tool input validation failed: ${String(parsed.error)}`);
+    }
+
+    return parsed.data;
+  }
+
+  return normalizedInput;
+}
+
+function normalizeExternalSdkToolInput(toolName: string, input: unknown): unknown {
+  if (toolName !== "skill" || !isRecord(input) || typeof input.skillName === "string") {
+    return input;
+  }
+
+  const skillName = ["skill", "name", "id"]
+    .map((key) => input[key])
+    .find((value): value is string => typeof value === "string" && value.trim().length > 0);
+
+  return skillName ? { ...input, skillName } : input;
+}
+
+function formatExternalSdkToolResultsForTranscript(
+  toolResults: readonly ExternalSdkToolResult[]
+): string {
+  const detailedResults = toolResults.map((result) => ({
+    agentFeedback: buildExternalSdkToolAgentFeedback(result),
+    input: compactExternalSdkToolValue(result.input),
+    output: compactExternalSdkToolValue(result.output),
+    status: result.status,
+    toolName: result.toolName
+  }));
+  const detailedText = JSON.stringify(detailedResults, null, 2);
+
+  if (detailedText.length <= EXTERNAL_SDK_TOOL_RESULTS_CHAR_BUDGET) {
+    return detailedText;
+  }
+
+  return JSON.stringify(
+    {
+      note: "Tool results were compacted to fit the external SDK input limit. Use the listed agentFeedback and summaries to decide the next tool call. Re-read files with tools when full content is needed.",
+      results: toolResults.map((result) => ({
+        agentFeedback: buildExternalSdkToolAgentFeedback(result),
+        inputSummary: summarizeToolInput(result.toolName, result.input),
+        outputSummary: summarizeToolOutput(result.toolName, result.output),
+        status: result.status,
+        toolName: result.toolName
+      }))
+    },
+    null,
+    2
+  );
+}
+
+function compactExternalSdkToolSpecs(
+  toolSpecs: readonly ExternalSdkToolSpec[]
+): ExternalSdkToolSpec[] {
+  return toolSpecs.map((spec) => ({
+    ...spec,
+    description: truncateExternalSdkText(spec.description, 8_000),
+    inputSchema: compactExternalSdkToolValue(spec.inputSchema, 0) as Record<string, unknown>
+  }));
+}
+
+function compactExternalSdkToolValue(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") {
+    return truncateExternalSdkText(value, EXTERNAL_SDK_TOOL_STRING_CHAR_BUDGET);
+  }
+
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    const items = value
+      .slice(0, EXTERNAL_SDK_TOOL_ARRAY_ITEM_BUDGET)
+      .map((item) => compactExternalSdkToolValue(item, depth + 1));
+
+    if (value.length > EXTERNAL_SDK_TOOL_ARRAY_ITEM_BUDGET) {
+      items.push({ omittedItems: value.length - EXTERNAL_SDK_TOOL_ARRAY_ITEM_BUDGET });
+    }
+
+    return items;
+  }
+
+  if (depth >= 6) {
+    return "[nested object omitted]";
+  }
+
+  const compacted: Record<string, unknown> = {};
+  const entries = Object.entries(value as Record<string, unknown>);
+
+  for (const [index, [key, propertyValue]] of entries.entries()) {
+    if (index >= EXTERNAL_SDK_TOOL_OBJECT_KEY_BUDGET) {
+      compacted.omittedKeys = entries.length - EXTERNAL_SDK_TOOL_OBJECT_KEY_BUDGET;
+      break;
+    }
+
+    if (isExternalSdkLargePayloadKey(key)) {
+      compacted[key] = describeExternalSdkOmittedPayload(propertyValue);
+      continue;
+    }
+
+    compacted[key] = compactExternalSdkToolValue(propertyValue, depth + 1);
+  }
+
+  return compacted;
+}
+
+function isExternalSdkLargePayloadKey(key: string): boolean {
+  return /^(?:base64Data|dataUrl|image|imageData|content|data|stdout|stderr)$/iu.test(key);
+}
+
+function describeExternalSdkOmittedPayload(value: unknown): string {
+  if (typeof value === "string") {
+    return `[omitted ${value.length} chars; call a workspace read/render tool again if full content is needed]`;
+  }
+
+  if (Array.isArray(value)) {
+    return `[omitted array with ${value.length} item(s)]`;
+  }
+
+  return "[omitted large payload]";
+}
+
+function truncateExternalSdkText(value: string, maxChars: number): string {
+  if (value.length <= maxChars) {
+    return value;
+  }
+
+  const omission = `\n...[omitted ${value.length - maxChars} chars to fit external SDK input limit]...\n`;
+  const headLength = Math.max(0, Math.floor((maxChars - omission.length) * 0.6));
+  const tailLength = Math.max(0, maxChars - omission.length - headLength);
+
+  return `${value.slice(0, headLength)}${omission}${value.slice(value.length - tailLength)}`;
+}
+
+function buildExternalSdkToolAgentFeedback(result: ExternalSdkToolResult): string | undefined {
+  if (result.status !== "error") {
+    return undefined;
+  }
+
+  const outputError = getToolOutputErrorMessage(result.output);
+  const base = outputError ? `${result.toolName} failed: ${outputError}` : `${result.toolName} failed.`;
+
+  if (/Tool input validation failed/iu.test(outputError)) {
+    if (result.toolName === "skill") {
+      return [
+        base,
+        "Retry the skill tool with input_json exactly like {\"skillName\":\"gradient-optimization\"}.",
+        "Do not use skill/name/id as the top-level key for the skill tool."
+      ].join(" ");
+    }
+
+    return [
+      base,
+      "Read the tool schema in Available IntegralNotes Tools, correct input_json, and retry before using a manual fallback."
+    ].join(" ");
+  }
+
+  if (result.toolName === "resolveManagedDataById" && /Managed data was not found for ID:/iu.test(outputError)) {
+    return [
+      base,
+      "Managed data IDs are metadata IDs stored in itg-notes in/out fields or returned by tools, normally FL-xxxxxxxx for files or DTS-xxxxxxxx for datasets.",
+      "A visible folder, display name, or file path is not necessarily the managed data ID even if it looks like DTS-xxxxxxxx.",
+      "If the value came from a path or report folder, retry with resolveManagedDataByPath using a workspace path such as <folder>/<folder>.idts, or inspect the file directly with readWorkspaceFile/renderWorkspaceDocument."
+    ].join(" ");
+  }
+
+  if (result.toolName === "resolveManagedDataByPath" && /Managed data was not found for path:/iu.test(outputError)) {
+    return [
+      base,
+      "Verify the workspace-relative path from the note, dataset metadata, or file tree, then retry with the current path.",
+      "For generated dataset reports, useful paths often look like <dataset-folder>/<dataset-folder>.idts or <dataset-folder>/00_report.html."
+    ].join(" ");
+  }
+
+  if (
+    (result.toolName === "readWorkspaceFile" || result.toolName === "renderWorkspaceDocument") &&
+    /(not found|ENOENT|no such file)/iu.test(outputError)
+  ) {
+    return [
+      base,
+      "The requested workspace path is missing or stale.",
+      "Search/list the workspace or resolve the relevant managed data ID to get the current path, then retry with the current file path."
+    ].join(" ");
+  }
+
+  if (result.toolName === "appendIntegralBlockToNote" || result.toolName === "writeWorkspaceFile") {
+    const validationMessage = getStringProperty(result.output, "validationMessage");
+
+    if (validationMessage) {
+      return [
+        `${result.toolName} validation failed: ${validationMessage}`,
+        "Revise the Markdown/YAML according to the validation issue and retry the same persistence tool before falling back."
+      ].join(" ");
+    }
+  }
+
+  if (result.toolName === "runAnalysisBlock") {
+    const errorMessage = getStringProperty(result.output, "errorMessage");
+    const summary = getStringProperty(result.output, "summary");
+    const logLines = isRecord(result.output) && Array.isArray(result.output.logLines)
+      ? result.output.logLines.filter((line): line is string => typeof line === "string")
+      : [];
+    const detail = [errorMessage, summary, ...logLines.slice(0, 3)]
+      .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      .join(" ");
+
+    return [
+      detail ? `runAnalysisBlock failed: ${detail}` : base,
+      "Use the returned error/log details to decide whether to adjust the block, inspect generated logs, or run a new block. Do not rerun an executed block; create a new block when needed."
+    ].join(" ");
+  }
+
+  return `${base} Use the error text to correct the next tool call when possible before using a manual fallback.`;
+}
+
+function getToolOutputErrorMessage(output: unknown): string {
+  return getStringProperty(output, "error") ?? "";
+}
+
+function getStringProperty(value: unknown, key: string): string | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+
+  const property = value[key];
+  return typeof property === "string" && property.trim().length > 0 ? property.trim() : undefined;
+}
+
 function buildAgentInstructions(
   context: AiChatContextSummary,
   toolContext: {
@@ -650,10 +1669,13 @@ function buildBashToolInstructions(skillInstructions?: string): string {
     "When the user asks about files beyond the active excerpt, start with rg/find/ls/readFile instead of answering from memory.",
     "Workspace files are preloaded into the sandbox for this request. Text files include real content; binary or oversized files may appear as placeholder stubs so they remain discoverable via find/ls.",
     `Use readWorkspaceImage when you need to inspect an image file in the real workspace by path. It sends a default thumbnail capped near ${MODEL_IMAGE_THUMBNAIL_MAX_EDGE}px; pass crop in source image pixels when you need details from a region.`,
+    "Use readWorkspaceFile when you need to read a real workspace text file, especially a file generated earlier in the same tool loop.",
     `Use renderWorkspaceDocument when you need a visual rendering of a markdown/html/text workspace file, including embedded HTML charts. It sends a default screenshot thumbnail capped near ${MODEL_IMAGE_THUMBNAIL_MAX_EDGE}px; pass crop in rendered screenshot pixels when you need a region.`,
     "When markdown contains a linked or embedded .html/.htm path and visual content matters, call renderWorkspaceDocument on that HTML path rather than relying only on the markdown source.",
     "Any writes done through bash/writeFile are overlay-only preview changes. They do not persist to the real workspace yet.",
     "Use writeWorkspaceFile when you need to persist a real workspace text edit.",
+    "Use appendIntegralBlockToNote when you need to add a new itg-notes block. It uses the same block catalog defaults as the UI and imports package Python blocks when needed.",
+    "Use runAnalysisBlock when you need to execute an existing visible itg-notes block by source note path and block ID. This includes runtime-plugin blocks such as shimadzu-lc/run-sequence; do not claim those blocks are impossible for the agent to run. Because shimadzu-lc/run-sequence can operate real LC hardware through LabSolutions Sync, run it only when the user has explicitly asked you to execute that specific LC trial or has clearly approved it. If it returns htmlReportPaths, inspect relevant reports with renderWorkspaceDocument.",
     "Use runShellCommand only when you need a real host PowerShell command. It always asks the user for approval first, and the user may edit or reject the command.",
     "Do not tell the user that files were saved; instead describe preview changes or proposed edits."
   ];
@@ -1141,7 +2163,7 @@ function createPersistentWorkspaceTools(
   const tools: ToolSet = {
     resolveManagedDataByPath: tool({
       description:
-        "Resolve a workspace path to the managed data ID and metadata used by IntegralNotes. Use this before writing itg-notes block inputs from paths.",
+        "Resolve a workspace path to the managed data ID and metadata used by IntegralNotes. Use this before writing itg-notes block inputs from paths. For visible output folders or files such as DTS-xxxx/00_report.html or DTS-xxxx/DTS-xxxx.idts, use this path-based tool instead of resolveManagedDataById.",
       inputSchema: z.object({
         path: z.string().min(1)
       }),
@@ -1163,7 +2185,7 @@ function createPersistentWorkspaceTools(
     }),
     resolveManagedDataById: tool({
       description:
-        "Resolve an IntegralNotes managed data ID to its current workspace path and metadata. Use this when reading executed itg-notes block inputs or outputs.",
+        "Resolve an IntegralNotes managed data ID to its current workspace path and metadata. Use this only for IDs stored in itg-notes inputs/outputs or returned by tools, such as DTS-88E00F4B or FL-12345678. Do not pass visible folder names or file paths; use resolveManagedDataByPath for those.",
       inputSchema: z.object({
         id: z.string().min(1)
       }),
@@ -1266,9 +2288,269 @@ function createPersistentWorkspaceTools(
         return createImageToolModelOutput(text, output);
       }
     }),
+    readWorkspaceFile: tool({
+      description:
+        "Read a UTF-8 text file from the real workspace by path. Use this instead of bash/readFile when you need files generated or updated during the current tool loop.",
+      inputSchema: z.object({
+        path: z.string().min(1)
+      }),
+      execute: async ({ path: targetPath }) => {
+        const relativePath = normalizeWorkspaceRelativePath(targetPath);
+        assertCanReadWorkspacePath(readAccess, relativePath);
+        const absolutePath = resolveWorkspaceAbsolutePath(workspaceRootPath, relativePath);
+        const fileStats = await fs.stat(absolutePath).catch(() => null);
+
+        if (!fileStats?.isFile()) {
+          throw new Error(`Workspace text file not found: ${relativePath}`);
+        }
+
+        if (fileStats.size > MAX_WORKSPACE_FILE_SIZE_BYTES) {
+          throw new Error(
+            `Workspace text file is too large to read (${fileStats.size} bytes): ${relativePath}`
+          );
+        }
+
+        return {
+          content: await fs.readFile(absolutePath, "utf8"),
+          modifiedAt: fileStats.mtime.toISOString(),
+          path: relativePath,
+          sizeBytes: fileStats.size
+        };
+      }
+    }),
   };
 
   if (workspaceToolPolicy.canEditWorkspaceFiles) {
+    tools.appendIntegralBlockToNote = tool({
+      description:
+        "Append a new IntegralNotes itg-notes block to a Markdown note using the current block catalog defaults. This is preferred over hand-writing YAML when creating a fresh trial or package Python block. Package Python blocks are imported into .packages/<packageId> when needed.",
+      inputSchema: z.object({
+        blockType: z.string().min(1),
+        inputs: z.object({}).catchall(z.union([z.string(), z.null()])).optional(),
+        insertAfterBlockId: z.string().optional(),
+        markdownHeading: z.string().optional(),
+        outputs: z.object({}).catchall(z.union([z.string(), z.null()])).optional(),
+        params: z.object({}).catchall(z.unknown()).optional(),
+        pluginId: z.string().min(1),
+        sourceNotePath: z.string().min(1)
+      }),
+      execute: async ({
+        blockType,
+        inputs,
+        insertAfterBlockId,
+        markdownHeading,
+        outputs,
+        params,
+        pluginId,
+        sourceNotePath
+      }) => {
+        const integralWorkspaceService = getIntegralWorkspaceService?.() ?? null;
+
+        if (!integralWorkspaceService) {
+          throw new Error("Integral workspace service is not ready.");
+        }
+
+        const relativePath = normalizeWorkspaceRelativePath(sourceNotePath);
+        assertCanReadWorkspacePath(readAccess, relativePath);
+
+        let importedPackageId: string | null = null;
+        let definition = await findBlockTypeDefinition(
+          integralWorkspaceService,
+          pluginId,
+          blockType
+        );
+
+        if (!definition) {
+          throw new Error(`block definition was not found: ${pluginId}/${blockType}`);
+        }
+
+        if (definition.pythonPackage && !definition.pythonPackage.imported) {
+          const imported = await importPackageScriptsForPythonBlock(
+            workspaceRootPath,
+            definition.blockType,
+            {
+              overwrite: false
+            }
+          );
+          importedPackageId = imported.packageId;
+          definition = await findBlockTypeDefinition(
+            integralWorkspaceService,
+            definition.pluginId,
+            definition.blockType
+          );
+
+          if (!definition) {
+            throw new Error(`block definition was not found after package import: ${pluginId}/${blockType}`);
+          }
+        }
+
+        const block = createAgentInitialIntegralBlock(definition, {
+          inputs,
+          outputs,
+          outputRoot: null,
+          params
+        });
+        const blockMarkdown = toIntegralCodeBlock(serializeIntegralBlockContent(block));
+        const note = await workspaceService.readNote(relativePath);
+        const nextContent = insertIntegralBlockMarkdown(note.content, {
+          blockMarkdown,
+          insertAfterBlockId: insertAfterBlockId?.trim() || null,
+          markdownHeading: markdownHeading?.trim() || null
+        });
+        const validation = await validateWorkspaceMarkdownWrite(
+          nextContent,
+          getIntegralWorkspaceService
+        );
+
+        if (validation) {
+          return {
+            block,
+            blockId: block.id ?? null,
+            blockMarkdown,
+            importedPackageId,
+            notePath: relativePath,
+            noteSaved: false,
+            validationIssues: validation.issues,
+            validationMessage: validation.message,
+            validationStatus: "error" as const
+          };
+        }
+
+        const savedNote = await workspaceService.saveNote(relativePath, nextContent);
+
+        return {
+          block,
+          blockId: block.id ?? null,
+          blockMarkdown,
+          importedPackageId,
+          noteModifiedAt: savedNote.modifiedAt,
+          notePath: savedNote.relativePath,
+          noteSaved: true,
+          validationStatus: "ok" as const
+        };
+      }
+    });
+
+    tools.runAnalysisBlock = tool({
+      description:
+        "Execute an existing visible IntegralNotes itg-notes analysis block from a Markdown note by sourceNotePath and blockId. The tool runs the same executeIntegralBlock pipeline used by the UI, including runtime-plugin blocks such as shimadzu-lc/run-sequence. shimadzu-lc/run-sequence can operate real LC hardware through LabSolutions Sync, so run it only when the user has explicitly asked you to execute that specific LC trial or has clearly approved it. The tool replaces the block YAML with execution outputs, appends generated report/log embeds to the note, saves the note, and returns created datasets plus generated HTML report paths. Use renderWorkspaceDocument on returned htmlReportPaths when you need to inspect charts such as chromatograms.",
+      inputSchema: z.object({
+        blockId: z.string().min(1),
+        purpose: z.string().optional(),
+        sourceNotePath: z.string().min(1)
+      }),
+      execute: async ({ blockId, purpose, sourceNotePath }) => {
+        const relativePath = normalizeWorkspaceRelativePath(sourceNotePath);
+        let errorStage = "prepare";
+
+        try {
+          const integralWorkspaceService = getIntegralWorkspaceService?.() ?? null;
+
+          if (!integralWorkspaceService) {
+            throw new Error("Integral workspace service is not ready.");
+          }
+
+          errorStage = "read-note";
+          assertCanReadWorkspacePath(readAccess, relativePath);
+          const note = await workspaceService.readNote(relativePath);
+          const match = findIntegralBlockById(note.content, blockId);
+
+          if (!match) {
+            throw new Error(`itg-notes block was not found: ${relativePath} / ${blockId}`);
+          }
+
+          errorStage = "execute-block";
+          const result = await integralWorkspaceService.executeBlock({
+            block: match.block,
+            sourceNotePath: relativePath
+          });
+          const executionLogMarkdown = result.executionLogMarkdownTarget?.trim()
+            ? `![](${result.executionLogMarkdownTarget.trim()})`
+            : "";
+          const appendedMarkdown = [executionLogMarkdown, result.workNoteMarkdownToAppend ?? ""]
+            .filter((value) => value.trim().length > 0)
+            .join("\n\n");
+          const appendedMarkdownTargets = extractMarkdownImageTargets(appendedMarkdown);
+          const htmlReportPaths = appendedMarkdownTargets.filter(isHtmlWorkspaceTarget);
+
+          errorStage = "apply-result";
+          const nextContent = applyIntegralExecutionResultToMarkdown(note.content, match, result);
+
+          errorStage = "validate-note";
+          const validation = await validateWorkspaceMarkdownWrite(
+            nextContent,
+            getIntegralWorkspaceService
+          );
+
+          if (validation) {
+            return {
+              appendedMarkdownTargets,
+              block: result.block,
+              blockId,
+              createdDatasets: result.createdDatasets,
+              executionStatus: result.status,
+              finishedAt: result.finishedAt,
+              htmlReportPaths,
+              logLines: result.logLines,
+              notePath: relativePath,
+              noteSaved: false,
+              purpose: purpose?.trim() ?? null,
+              startedAt: result.startedAt,
+              summary: result.summary,
+              updatedReferenceFiles: result.updatedReferenceFiles,
+              validationIssues: validation.issues,
+              validationMessage: validation.message,
+              validationStatus: "error" as const
+            };
+          }
+
+          errorStage = "save-note";
+          const savedNote = await workspaceService.saveNote(relativePath, nextContent);
+
+          return {
+            appendedMarkdownTargets,
+            block: result.block,
+            blockId,
+            createdDatasets: result.createdDatasets,
+            executionStatus: result.status,
+            finishedAt: result.finishedAt,
+            htmlReportPaths,
+            logLines: result.logLines,
+            noteModifiedAt: savedNote.modifiedAt,
+            notePath: savedNote.relativePath,
+            noteSaved: true,
+            purpose: purpose?.trim() ?? null,
+            startedAt: result.startedAt,
+            summary: result.summary,
+            updatedReferenceFiles: result.updatedReferenceFiles,
+            validationStatus: "ok" as const
+          };
+        } catch (error) {
+          const errorMessage = toStreamErrorMessage(error);
+          const now = new Date().toISOString();
+
+          return {
+            appendedMarkdownTargets: [],
+            blockId,
+            createdDatasets: [],
+            errorMessage,
+            errorStage,
+            executionStatus: "error" as const,
+            finishedAt: now,
+            htmlReportPaths: [],
+            logLines: [errorMessage],
+            notePath: relativePath,
+            noteSaved: false,
+            purpose: purpose?.trim() ?? null,
+            startedAt: now,
+            summary: `Integral block execution failed at ${errorStage}.`,
+            updatedReferenceFiles: [],
+            validationStatus: "ok" as const
+          };
+        }
+      }
+    });
+
     tools.writeWorkspaceFile = tool({
       description:
         "Persist UTF-8 text changes to a real workspace file. Use this for actual saves; bash/writeFile is preview-only. Markdown files are validated before save; if validation fails, the file is not saved and the validation error is returned.",
@@ -1529,12 +2811,32 @@ function determineToolTraceStatus(
     return "error";
   }
 
+  if (
+    toolName === "appendIntegralBlockToNote" &&
+    isRecord(output) &&
+    output.validationStatus === "error"
+  ) {
+    return "error";
+  }
+
   if (toolName === "runShellCommand" && isRecord(output)) {
     if (output.status === "approved") {
       return typeof output.exitCode === "number" && output.exitCode === 0 ? "success" : "error";
     }
 
     return "error";
+  }
+
+  if (toolName === "runAnalysisBlock") {
+    if (!isRecord(output)) {
+      return "error";
+    }
+
+    if (output.validationStatus === "error") {
+      return "error";
+    }
+
+    return output.executionStatus === "success" ? "success" : "error";
   }
 
   if (toolName === "bash" && isRecord(output) && typeof output.exitCode === "number") {
@@ -1549,7 +2851,67 @@ function determineToolTraceStatus(
     return output.renderReadiness.startsWith("timeout:") ? "error" : "success";
   }
 
-  return "success";
+  return output === undefined ? "error" : "success";
+}
+
+function collectUpdatedWorkspaceRelativePaths(
+  steps: ReadonlyArray<{
+    readonly toolResults?: ReadonlyArray<{
+      readonly output: unknown;
+      readonly toolName: string;
+    }>;
+  }>
+): string[] {
+  const paths = new Set<string>();
+  const addPath = (value: unknown): void => {
+    if (typeof value !== "string" || value.trim().length === 0) {
+      return;
+    }
+
+    paths.add(normalizeWorkspaceRelativePath(value));
+  };
+
+  for (const step of steps) {
+    for (const result of step.toolResults ?? []) {
+      const output = result.output;
+
+      if (!isRecord(output)) {
+        continue;
+      }
+
+      if (
+        result.toolName === "writeWorkspaceFile" &&
+        output.saved === true &&
+        output.validationStatus !== "error"
+      ) {
+        addPath(output.path);
+        continue;
+      }
+
+      if (
+        result.toolName === "appendIntegralBlockToNote" &&
+        output.noteSaved === true &&
+        output.validationStatus !== "error"
+      ) {
+        addPath(output.notePath);
+        continue;
+      }
+
+      if (
+        result.toolName === "runAnalysisBlock" &&
+        output.noteSaved === true &&
+        output.validationStatus !== "error"
+      ) {
+        addPath(output.notePath);
+
+        if (Array.isArray(output.updatedReferenceFiles)) {
+          output.updatedReferenceFiles.forEach(addPath);
+        }
+      }
+    }
+  }
+
+  return Array.from(paths);
 }
 
 function summarizeToolInput(toolName: string, input: unknown): string {
@@ -1568,6 +2930,31 @@ function summarizeToolInput(toolName: string, input: unknown): string {
 
   if (toolName === "bash" && isRecord(input) && typeof input.command === "string") {
     return truncateTraceText(input.command);
+  }
+
+  if (toolName === "runAnalysisBlock" && isRecord(input)) {
+    const sourceNotePath =
+      typeof input.sourceNotePath === "string" ? input.sourceNotePath : "(unknown note)";
+    const blockId = typeof input.blockId === "string" ? input.blockId : "(unknown block)";
+    const purpose =
+      typeof input.purpose === "string" && input.purpose.trim().length > 0
+        ? ` | ${truncateTraceText(input.purpose.trim())}`
+        : "";
+
+    return `${sourceNotePath} / ${blockId}${purpose}`;
+  }
+
+  if (toolName === "appendIntegralBlockToNote" && isRecord(input)) {
+    const sourceNotePath =
+      typeof input.sourceNotePath === "string" ? input.sourceNotePath : "(unknown note)";
+    const pluginId = typeof input.pluginId === "string" ? input.pluginId : "(unknown plugin)";
+    const blockType = typeof input.blockType === "string" ? input.blockType : "(unknown block)";
+    const after =
+      typeof input.insertAfterBlockId === "string" && input.insertAfterBlockId.trim().length > 0
+        ? ` after ${input.insertAfterBlockId.trim()}`
+        : "";
+
+    return `${sourceNotePath} / ${pluginId}/${blockType}${after}`;
   }
 
   if (toolName === "web_search") {
@@ -1699,8 +3086,55 @@ function summarizeToolOutput(toolName: string, output: unknown): string {
     return summarizeSkillToolOutput(output);
   }
 
+  if (toolName === "runAnalysisBlock" && !isRecord(output)) {
+    return "error | no structured result returned";
+  }
+
+  if (toolName === "runAnalysisBlock" && isRecord(output)) {
+    const status = typeof output.executionStatus === "string" ? output.executionStatus : "unknown";
+    const noteSaved = output.noteSaved === true ? "note saved" : "note not saved";
+    const summary =
+      typeof output.summary === "string" && output.summary.trim().length > 0
+        ? truncateTraceText(output.summary.trim())
+        : null;
+    const datasets = Array.isArray(output.createdDatasets)
+      ? `${output.createdDatasets.length} dataset(s)`
+      : null;
+    const htmlReports = Array.isArray(output.htmlReportPaths) && output.htmlReportPaths.length > 0
+      ? `html: ${output.htmlReportPaths
+          .filter((entry): entry is string => typeof entry === "string")
+          .slice(0, 3)
+          .join(", ")}`
+      : null;
+    const validation =
+      output.validationStatus === "error" && typeof output.validationMessage === "string"
+        ? `validation: ${truncateTraceText(output.validationMessage)}`
+        : null;
+    const errorStage =
+      typeof output.errorStage === "string" && output.errorStage.trim().length > 0
+        ? `stage: ${truncateTraceText(output.errorStage)}`
+        : null;
+    const errorMessage =
+      typeof output.errorMessage === "string" && output.errorMessage.trim().length > 0
+        ? `error: ${truncateTraceText(output.errorMessage)}`
+        : null;
+
+    return [status, noteSaved, datasets, htmlReports, summary, validation, errorStage, errorMessage]
+      .filter(isDefined)
+      .join(" | ");
+  }
+
   if (toolName === "readFile" && isRecord(output) && typeof output.content === "string") {
     return `${output.content.length} chars`;
+  }
+
+  if (toolName === "readWorkspaceFile" && isRecord(output) && typeof output.path === "string") {
+    const contentLength = typeof output.content === "string" ? output.content.length : null;
+    const sizeBytes = typeof output.sizeBytes === "number" ? `${output.sizeBytes} bytes` : null;
+
+    return [output.path, contentLength !== null ? `${contentLength} chars` : null, sizeBytes]
+      .filter(isDefined)
+      .join(" | ");
   }
 
   if (toolName === "writeFile" && isRecord(output) && typeof output.success === "boolean") {
@@ -1793,6 +3227,33 @@ function summarizeToolOutput(toolName: string, output: unknown): string {
     typeof output.markdown === "string"
   ) {
     return `${output.markdown.length} chars`;
+  }
+
+  if (
+    toolName === "appendIntegralBlockToNote" &&
+    isRecord(output) &&
+    output.validationStatus === "error" &&
+    typeof output.validationMessage === "string"
+  ) {
+    return JSON.stringify({
+      blockId: typeof output.blockId === "string" ? output.blockId : null,
+      notePath: typeof output.notePath === "string" ? output.notePath : "",
+      validationMessage: output.validationMessage,
+      validationStatus: "error"
+    });
+  }
+
+  if (
+    toolName === "appendIntegralBlockToNote" &&
+    isRecord(output) &&
+    typeof output.notePath === "string"
+  ) {
+    const blockId = typeof output.blockId === "string" ? output.blockId : null;
+    const importedPackageId =
+      typeof output.importedPackageId === "string" ? `imported package: ${output.importedPackageId}` : null;
+    const noteSaved = output.noteSaved === true ? "note saved" : "note not saved";
+
+    return [output.notePath, blockId, noteSaved, importedPackageId].filter(isDefined).join(" | ");
   }
 
   if (toolName === "readWorkspaceImage" && isRecord(output) && typeof output.path === "string") {
@@ -2022,6 +3483,187 @@ async function validateWorkspaceMarkdownWrite(
       formatMarkdownValidationIssues(validation.issues)
     ].join("\n")
   };
+}
+
+async function findBlockTypeDefinition(
+  integralWorkspaceService: IntegralWorkspaceService,
+  pluginId: string,
+  blockType: string
+): Promise<IntegralBlockTypeDefinition | null> {
+  const catalog = await integralWorkspaceService.listAssetCatalog();
+  return (
+    catalog.blockTypes.find(
+      (candidate) => candidate.pluginId === pluginId && candidate.blockType === blockType
+    ) ??
+    findPackagePythonBlockAliasDefinition(pluginId, blockType, catalog.blockTypes) ??
+    null
+  );
+}
+
+function findPackagePythonBlockAliasDefinition(
+  pluginId: string,
+  blockType: string,
+  definitions: readonly IntegralBlockTypeDefinition[]
+): IntegralBlockTypeDefinition | null {
+  const normalizedPluginId = pluginId.trim();
+  const normalizedBlockType = normalizePackageBlockAliasValue(blockType);
+
+  if (!normalizedPluginId || !normalizedBlockType) {
+    return null;
+  }
+
+  return (
+    definitions.find((definition) => {
+      const packageId = definition.pythonPackage?.packageId;
+
+      return (
+        packageId === normalizedPluginId &&
+        createPackagePythonBlockAliases(definition.blockType, packageId).has(normalizedBlockType)
+      );
+    }) ?? null
+  );
+}
+
+function createPackagePythonBlockAliases(blockType: string, packageId: string): Set<string> {
+  const canonical = normalizePackageBlockAliasValue(blockType);
+  const packagePrefix = `.packages/${packageId}/`;
+  const aliases = new Set<string>();
+  const add = (value: string): void => {
+    const normalized = normalizePackageBlockAliasValue(value);
+
+    if (normalized.length > 0) {
+      aliases.add(normalized);
+    }
+  };
+
+  add(canonical);
+
+  const relative = canonical.startsWith(packagePrefix)
+    ? canonical.slice(packagePrefix.length)
+    : canonical;
+  const withoutScripts = relative.startsWith("scripts/")
+    ? relative.slice("scripts/".length)
+    : relative;
+
+  for (const value of [relative, withoutScripts]) {
+    add(value);
+    add(`${packageId}/${value}`);
+  }
+
+  for (const value of [canonical, relative, withoutScripts]) {
+    const separatorIndex = value.lastIndexOf(":");
+    const scriptPath = separatorIndex >= 0 ? value.slice(0, separatorIndex) : value;
+    const functionName = separatorIndex >= 0 ? value.slice(separatorIndex + 1) : "";
+    const withoutExtension = scriptPath.endsWith(".py")
+      ? scriptPath.slice(0, -".py".length)
+      : scriptPath;
+
+    add(scriptPath);
+    add(withoutExtension);
+
+    if (functionName.length > 0) {
+      add(`${withoutExtension}:${functionName}`);
+    }
+
+    add(`${packageId}/${scriptPath}`);
+    add(`${packageId}/${withoutExtension}`);
+
+    if (functionName.length > 0) {
+      add(`${packageId}/${withoutExtension}:${functionName}`);
+    }
+  }
+
+  return aliases;
+}
+
+function normalizePackageBlockAliasValue(value: string): string {
+  return value
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/^\/+/u, "")
+    .replace(/^workspace\/+/u, "")
+    .replace(/\/+/gu, "/");
+}
+
+function createAgentInitialIntegralBlock(
+  definition: IntegralBlockTypeDefinition,
+  options: {
+    inputs?: Record<string, string | null>;
+    outputRoot?: string | null;
+    outputs?: Record<string, string | null>;
+    params?: Record<string, unknown>;
+  }
+): IntegralBlockDocument {
+  const block = createInitialIntegralBlock(definition, {
+    outputRoot: options.outputRoot ?? null
+  });
+  const rawParams = {
+    ...block.params,
+    ...(options.params ?? {})
+  };
+
+  return {
+    ...block,
+    inputs: {
+      ...block.inputs,
+      ...(options.inputs ?? {})
+    },
+    outputs: {
+      ...block.outputs,
+      ...(options.outputs ?? {})
+    },
+    params:
+      definition.source === "external-plugin"
+        ? rawParams
+        : normalizeIntegralParams(rawParams, definition.paramsSchema)
+  };
+}
+
+const FOLLOWING_INTEGRAL_BLOCK_PROJECTION_PATTERN =
+  /^(?:(?:\r?\n){2}(?:(?:!\[\]\([^\r\n)]*\))|(?:```(?:integral-error|integral-log)\r?\n[\s\S]*?\r?\n```)))+/u;
+
+function insertIntegralBlockMarkdown(
+  markdown: string,
+  options: {
+    blockMarkdown: string;
+    insertAfterBlockId: string | null;
+    markdownHeading: string | null;
+  }
+): string {
+  const insertedMarkdown = [options.markdownHeading, options.blockMarkdown]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .join("\n\n");
+  const insertionIndex = options.insertAfterBlockId
+    ? resolveIntegralBlockInsertionIndex(markdown, options.insertAfterBlockId)
+    : markdown.length;
+
+  return insertMarkdownAtIndex(markdown, insertionIndex, insertedMarkdown);
+}
+
+function resolveIntegralBlockInsertionIndex(markdown: string, blockId: string): number {
+  const match = findIntegralBlockById(markdown, blockId);
+
+  if (!match) {
+    return markdown.length;
+  }
+
+  const afterBlock = markdown.slice(match.endIndex);
+  const projectionMatch = FOLLOWING_INTEGRAL_BLOCK_PROJECTION_PATTERN.exec(afterBlock);
+
+  return match.endIndex + (projectionMatch?.[0].length ?? 0);
+}
+
+function insertMarkdownAtIndex(markdown: string, insertionIndex: number, insertedMarkdown: string): string {
+  const before = markdown.slice(0, insertionIndex).replace(/\s*$/u, "");
+  const after = markdown.slice(insertionIndex).replace(/^\s*/u, "");
+  const parts = [before, insertedMarkdown.trim(), after].filter((value) => value.length > 0);
+
+  return `${parts.join("\n\n")}\n`;
+}
+
+function isHtmlWorkspaceTarget(target: string): boolean {
+  const pathPart = target.split("#", 1)[0]?.trim().toLowerCase() ?? "";
+  return pathPart.endsWith(".html") || pathPart.endsWith(".htm");
 }
 
 type ImageCropInput = z.infer<typeof IMAGE_CROP_INPUT_SCHEMA>;

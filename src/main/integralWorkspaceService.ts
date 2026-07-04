@@ -746,15 +746,16 @@ export class IntegralWorkspaceService {
     await this.ensureIntegralWorkspaceReady();
 
     const catalog = await this.listAssetCatalog();
+    const executableBlock = resolvePackagePythonBlockAlias(request.block, catalog.blockTypes);
     let definition = catalog.blockTypes.find(
       (candidate) =>
-        candidate.pluginId === request.block.plugin &&
-        candidate.blockType === request.block["block-type"]
+        candidate.pluginId === executableBlock.plugin &&
+        candidate.blockType === executableBlock["block-type"]
     );
 
-    if (!definition && request.block.plugin === GENERAL_ANALYSIS_PLUGIN_ID) {
+    if (!definition && executableBlock.plugin === GENERAL_ANALYSIS_PLUGIN_ID) {
       definition =
-        (await this.readPythonCallableDefinitionByBlockType(request.block["block-type"])) ??
+        (await this.readPythonCallableDefinitionByBlockType(executableBlock["block-type"])) ??
         undefined;
     }
 
@@ -765,7 +766,7 @@ export class IntegralWorkspaceService {
     }
 
     const normalizedBlock = normalizeBlockDocument(
-      request.block,
+      executableBlock,
       definition,
       await this.resolveAnalysisResultDirectory()
     );
@@ -1538,6 +1539,16 @@ export class IntegralWorkspaceService {
     } catch (error) {
       const finishedAt = new Date().toISOString();
       const message = toErrorMessage(error);
+      const executionLogMarkdownTarget = await this.writeVisiblePythonExecutionLog({
+        blockId: executionBlockId,
+        definitionTitle: definition.title,
+        errorMessage: message,
+        finishedAt,
+        startedAt,
+        status: "error",
+        stderr: message,
+        stdout: ""
+      });
 
       return {
         block: {
@@ -1548,11 +1559,14 @@ export class IntegralWorkspaceService {
           }
         },
         createdDatasets: [],
+        executionLogMarkdownTarget,
         finishedAt,
         logLines: [message],
         startedAt,
         status: "error",
-        summary: `${definition.title} の実行に失敗しました。`,
+        summary: executionLogMarkdownTarget
+          ? `${definition.title} の実行に失敗しました。ログを保存しました。`
+          : `${definition.title} の実行に失敗しました。`,
         updatedReferenceFiles: [],
         workNoteMarkdownToAppend: null
       };
@@ -3651,6 +3665,112 @@ function buildPythonCallableBlockType(
     source: "python-callable",
     title: callable.displayName
   };
+}
+
+function resolvePackagePythonBlockAlias(
+  block: IntegralBlockDocument,
+  definitions: readonly IntegralBlockTypeDefinition[]
+): IntegralBlockDocument {
+  const definition = findPackagePythonBlockAliasDefinition(
+    block.plugin,
+    block["block-type"],
+    definitions
+  );
+
+  if (!definition) {
+    return block;
+  }
+
+  return {
+    ...block,
+    "block-type": definition.blockType,
+    plugin: definition.pluginId
+  };
+}
+
+function findPackagePythonBlockAliasDefinition(
+  pluginId: string,
+  blockType: string,
+  definitions: readonly IntegralBlockTypeDefinition[]
+): IntegralBlockTypeDefinition | null {
+  const normalizedPluginId = pluginId.trim();
+  const normalizedBlockType = normalizePackageBlockAliasValue(blockType);
+
+  if (!normalizedPluginId || !normalizedBlockType) {
+    return null;
+  }
+
+  return (
+    definitions.find((definition) => {
+      const packageId = definition.pythonPackage?.packageId;
+
+      return (
+        packageId === normalizedPluginId &&
+        createPackagePythonBlockAliases(definition.blockType, packageId).has(normalizedBlockType)
+      );
+    }) ?? null
+  );
+}
+
+function createPackagePythonBlockAliases(blockType: string, packageId: string): Set<string> {
+  const canonical = normalizePackageBlockAliasValue(blockType);
+  const packagePrefix = `.packages/${packageId}/`;
+  const aliases = new Set<string>();
+  const add = (value: string): void => {
+    const normalized = normalizePackageBlockAliasValue(value);
+
+    if (normalized.length > 0) {
+      aliases.add(normalized);
+    }
+  };
+
+  add(canonical);
+
+  const relative = canonical.startsWith(packagePrefix)
+    ? canonical.slice(packagePrefix.length)
+    : canonical;
+  const withoutScripts = relative.startsWith("scripts/")
+    ? relative.slice("scripts/".length)
+    : relative;
+
+  for (const value of [relative, withoutScripts]) {
+    add(value);
+    add(`${packageId}/${value}`);
+  }
+
+  for (const value of [canonical, relative, withoutScripts]) {
+    const separatorIndex = value.lastIndexOf(":");
+    const scriptPath = separatorIndex >= 0 ? value.slice(0, separatorIndex) : value;
+    const functionName = separatorIndex >= 0 ? value.slice(separatorIndex + 1) : "";
+    const withoutExtension = scriptPath.endsWith(".py")
+      ? scriptPath.slice(0, -".py".length)
+      : scriptPath;
+
+    add(scriptPath);
+    add(withoutExtension);
+
+    if (functionName.length > 0) {
+      add(`${withoutExtension}:${functionName}`);
+    }
+
+    add(`${packageId}/${scriptPath}`);
+    add(`${packageId}/${withoutExtension}`);
+
+    if (functionName.length > 0) {
+      add(`${packageId}/${withoutExtension}:${functionName}`);
+    }
+  }
+
+  return aliases;
+}
+
+function normalizePackageBlockAliasValue(value: string): string {
+  return value
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/^\/+/u, "")
+    .replace(/^workspace\/+/u, "")
+    .replace(/\/+/gu, "/");
 }
 
 function normalizeBlockDocument(

@@ -109,12 +109,21 @@ type GatewayAuthSource =
   | "saved"
   | "unset";
 type DirectProvider = "anthropic" | "openai";
+type ExternalSdkProvider = "claude-agent" | "codex";
 type WorkspaceSecretSource = "process-env" | "unset" | "workspace-env" | "workspace-env-local";
 
 interface ResolvedDirectProviderRuntime {
   apiKey: string;
   modelId: string;
   provider: DirectProvider;
+  source: WorkspaceSecretSource;
+}
+
+interface ResolvedExternalSdkRuntime {
+  apiKey?: string | null;
+  modelId: string;
+  provider: ExternalSdkProvider;
+  sdkModelId: string | null;
   source: WorkspaceSecretSource;
 }
 
@@ -137,10 +146,22 @@ type ResolvedAiRuntime =
       runtime: AiAgentExecutionRuntime;
     }
   | {
+      externalSdk: ResolvedExternalSdkRuntime;
+      mode: "claude-agent-sdk" | "codex-sdk";
+      notes: string[];
+      providerLabel: string;
+      runtime: AiAgentExecutionRuntime;
+    }
+  | {
       mode: "stub";
       notes: string[];
       providerLabel: string;
     };
+
+type ExecutableResolvedAiRuntime = Extract<
+  ResolvedAiRuntime,
+  { mode: "claude-agent-sdk" | "codex-sdk" | "direct" | "gateway" }
+>;
 
 interface AiChatExecutionOptions {
   onStreamEvent?: (event: AiChatStreamEvent) => void;
@@ -207,6 +228,36 @@ const FALLBACK_MODELS: AiChatModelOption[] = [
     provider: "anthropic"
   },
   {
+    contextWindow: null,
+    id: "claude-agent/claude-fable-5",
+    label: "Claude Agent SDK / Fable 5",
+    provider: "claude-agent"
+  },
+  {
+    contextWindow: null,
+    id: "claude-agent/claude-opus-4-8",
+    label: "Claude Agent SDK / Opus 4.8",
+    provider: "claude-agent"
+  },
+  {
+    contextWindow: null,
+    id: "claude-agent/claude-sonnet-4-6",
+    label: "Claude Agent SDK / Sonnet 4.6",
+    provider: "claude-agent"
+  },
+  {
+    contextWindow: null,
+    id: "codex/default",
+    label: "Codex SDK / default",
+    provider: "codex"
+  },
+  {
+    contextWindow: null,
+    id: "codex/gpt-5.4",
+    label: "Codex SDK / GPT-5.4",
+    provider: "codex"
+  },
+  {
     contextWindow: 1_000_000,
     id: "google/gemini-3-flash",
     label: "Gemini 3 Flash",
@@ -238,6 +289,11 @@ const PREFERRED_MODEL_IDS = new Map(
     "anthropic/claude-opus-4-8",
     "anthropic/claude-sonnet-4-6",
     "anthropic/claude-haiku-4-5",
+    "claude-agent/claude-fable-5",
+    "claude-agent/claude-opus-4-8",
+    "claude-agent/claude-sonnet-4-6",
+    "codex/default",
+    "codex/gpt-5.4",
     "google/gemini-3-flash"
   ].map(
     (modelId, index) => [modelId, index] as const
@@ -258,9 +314,9 @@ export class AiChatService {
 
   async getStatus(): Promise<AiChatStatus> {
     const workspaceRootPath = this.workspaceService.currentRootPath ?? null;
-    const settings = await this.readPersistedSettings();
-    const [catalog, availableSkills] = await Promise.all([
+    const [catalog, settings, availableSkills] = await Promise.all([
       this.getModelCatalog(false, workspaceRootPath),
+      this.readPersistedSettings(),
       listWorkspaceAiSkills(workspaceRootPath)
     ]);
     const selectedModelId = selectValidModelId(settings.selectedModelId ?? null, catalog.models);
@@ -292,7 +348,7 @@ export class AiChatService {
       modelCatalogSource: catalog.source,
       notes: [
         "Activity Bar から FlexLayout tab を開く UI は接続済みです。",
-        "OpenAI / Anthropic / AI Gateway のモデル一覧は live fetch を試み、失敗時は fallback を使います。",
+        "OpenAI / Anthropic / AI Gateway / Claude Agent SDK / Codex SDK のモデル一覧は live fetch と fallback を組み合わせます。",
         "MCP client registry はまだ未実装です。現時点では add / enable する UI はありません。",
         describeGatewayAuthSource(gatewayAuth.source),
         ...runtimeSelection.notes,
@@ -475,36 +531,45 @@ export class AiChatService {
     });
     const stream = createAiAgentStreamCallbacks(request.streamId ?? null, options);
     const assistantCreatedAt = new Date().toISOString();
-    const assistantMessage: AiChatMessage =
-      runtimeSelection.mode === "stub"
-        ? {
-            createdAt: assistantCreatedAt,
-            id: createChatMessageId("assistant"),
-            role: "assistant",
-            text: buildStubResponse(prompt, request.context, normalizedHistoryResult.history.length, status)
-          }
-        : {
-            createdAt: assistantCreatedAt,
-            id: createChatMessageId("assistant"),
-            role: "assistant",
-            ...(await this.submitWithAgentRuntime({
-              context: request.context,
-              hostCommand: {
-                shellExecutablePath: settings.shellExecutablePath ?? null
-              },
-              history: normalizedHistoryResult.history,
-              runtimeSelection,
-              stream,
-              systemPrompt: appendExplicitSkillInstructions(
-                systemPrompts.chatPanel,
-                requestedSkills
-              )
-            }))
-          };
+    let updatedWorkspaceRelativePaths: string[] = [];
+    let assistantMessage: AiChatMessage;
+
+    if (runtimeSelection.mode === "stub") {
+      assistantMessage = {
+        createdAt: assistantCreatedAt,
+        id: createChatMessageId("assistant"),
+        role: "assistant",
+        text: buildStubResponse(prompt, request.context, normalizedHistoryResult.history.length, status)
+      };
+    } else {
+      const agentResult = await this.submitWithAgentRuntime({
+        context: request.context,
+        hostCommand: {
+          shellExecutablePath: settings.shellExecutablePath ?? null
+        },
+        history: normalizedHistoryResult.history,
+        runtimeSelection,
+        stream,
+        systemPrompt: appendExplicitSkillInstructions(
+          systemPrompts.chatPanel,
+          requestedSkills
+        )
+      });
+
+      updatedWorkspaceRelativePaths = agentResult.updatedWorkspaceRelativePaths;
+      assistantMessage = {
+        createdAt: assistantCreatedAt,
+        diagnostics: agentResult.diagnostics,
+        id: createChatMessageId("assistant"),
+        role: "assistant",
+        text: agentResult.text
+      };
+    }
     const toolMessages = buildToolMessages(assistantMessage);
 
     const response: SubmitAiChatResult = {
       messages: [...toolMessages, assistantMessage],
+      updatedWorkspaceRelativePaths,
       userMessage: normalizedHistoryResult.updatedUserMessage
     };
 
@@ -1310,10 +1375,37 @@ export class AiChatService {
     settings: PersistedAiChatSettings;
     workspaceRootPath: string | null;
   }): Promise<ResolvedAiRuntime> {
-    const [directProvider, gatewayAuth] = await Promise.all([
+    const [directProvider, externalSdkProvider, gatewayAuth] = await Promise.all([
       resolveDirectProviderRuntime(modelId, workspaceRootPath),
+      resolveExternalSdkRuntime(modelId),
       resolveGatewayAuth(settings, workspaceRootPath)
     ]);
+
+    if (externalSdkProvider) {
+      if (externalSdkProvider.provider === "claude-agent") {
+        return {
+          externalSdk: externalSdkProvider,
+          mode: "claude-agent-sdk",
+          notes: [
+            "chat 送信は Claude Agent SDK を使います。SDKの内蔵編集・コマンド実行は使わず、workspace 探索、real save、host command は IntegralNotes の既存ツール要求として処理します。",
+            "ANTHROPIC_API_KEY は渡さず、Claude Code SDK/CLI 側のローカル認証を使います。AI Gateway 認証は不要です。"
+          ],
+          providerLabel: "Claude Agent SDK",
+          runtime: buildExternalSdkExecutionRuntime(externalSdkProvider, workspaceRootPath)
+        };
+      }
+
+      return {
+        externalSdk: externalSdkProvider,
+        mode: "codex-sdk",
+        notes: [
+          "chat 送信は Codex SDK を使います。SDK側は read-only / approval never で起動し、workspace 探索、real save、host command は IntegralNotes の既存ツール要求として処理します。",
+          "OPENAI_API_KEY は渡さず、Codex SDK/CLI 側のローカル認証を使います。"
+        ],
+        providerLabel: "Codex SDK",
+        runtime: buildExternalSdkExecutionRuntime(externalSdkProvider, workspaceRootPath)
+      };
+    }
 
     if (directProvider) {
       return {
@@ -1354,7 +1446,7 @@ export class AiChatService {
       mode: "stub",
       notes: [
         "選択中 model を実行できる credential が未設定のため、chat 送信は stub 応答になります。",
-        "anthropic/* は ANTHROPIC_API_KEY、openai/* は OPENAI_API_KEY を優先して使い、どちらも無い場合のみ AI Gateway を使います。"
+        "anthropic/* は ANTHROPIC_API_KEY、openai/* は OPENAI_API_KEY を優先して使い、通常モデルはどちらも無い場合のみ AI Gateway を使います。claude-agent/* と codex/* はSDK/CLI側のローカル認証を使います。"
       ],
       providerLabel: "Stub Runtime"
     };
@@ -1373,10 +1465,12 @@ export class AiChatService {
       shellExecutablePath?: string | null;
     };
     history: SubmitAiChatRequest["history"];
-    runtimeSelection: Extract<ResolvedAiRuntime, { mode: "direct" | "gateway" }>;
+    runtimeSelection: ExecutableResolvedAiRuntime;
     stream?: AiAgentStreamCallbacks;
     systemPrompt: string;
-  }): Promise<Pick<AiChatMessage, "diagnostics" | "text">> {
+  }): Promise<Pick<AiChatMessage, "diagnostics" | "text"> & {
+    updatedWorkspaceRelativePaths: string[];
+  }> {
     try {
       const result = await this.aiAgentService.submit({
         context,
@@ -1389,7 +1483,8 @@ export class AiChatService {
 
       return {
         diagnostics: result.diagnostics,
-        text: result.text
+        text: result.text,
+        updatedWorkspaceRelativePaths: result.updatedWorkspaceRelativePaths
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1408,6 +1503,14 @@ export class AiChatService {
 
       if (runtimeSelection.mode === "direct" && /401|403|authentication|api key|unauthorized/iu.test(message)) {
         throw new Error(buildDirectProviderRequestErrorMessage(runtimeSelection.directProvider, message));
+      }
+
+      if (runtimeSelection.mode === "claude-agent-sdk" && /401|403|authentication|api key|unauthorized|ANTHROPIC_API_KEY/iu.test(message)) {
+        throw new Error(buildExternalSdkRequestErrorMessage(runtimeSelection.externalSdk, message));
+      }
+
+      if (runtimeSelection.mode === "codex-sdk" && /401|403|authentication|api key|unauthorized|OPENAI_API_KEY|not logged in|login/iu.test(message)) {
+        throw new Error(buildExternalSdkRequestErrorMessage(runtimeSelection.externalSdk, message));
       }
 
       throw error;
@@ -1435,7 +1538,7 @@ export class AiChatService {
     instructions: string;
     maxSteps: number;
     prompt: string;
-    runtimeSelection: Extract<ResolvedAiRuntime, { mode: "direct" | "gateway" }>;
+    runtimeSelection: ExecutableResolvedAiRuntime;
     stream?: AiAgentStreamCallbacks;
     terminalToolNames?: readonly string[];
     useWorkspaceTools: boolean;
@@ -1480,6 +1583,14 @@ export class AiChatService {
 
       if (runtimeSelection.mode === "direct" && /401|403|authentication|api key|unauthorized/iu.test(message)) {
         throw new Error(buildDirectProviderRequestErrorMessage(runtimeSelection.directProvider, message));
+      }
+
+      if (runtimeSelection.mode === "claude-agent-sdk" && /401|403|authentication|api key|unauthorized|ANTHROPIC_API_KEY/iu.test(message)) {
+        throw new Error(buildExternalSdkRequestErrorMessage(runtimeSelection.externalSdk, message));
+      }
+
+      if (runtimeSelection.mode === "codex-sdk" && /401|403|authentication|api key|unauthorized|OPENAI_API_KEY|not logged in|login/iu.test(message)) {
+        throw new Error(buildExternalSdkRequestErrorMessage(runtimeSelection.externalSdk, message));
       }
 
       throw error;
@@ -3570,13 +3681,13 @@ async function buildByokStatusNotes(workspaceRootPath: string | null): Promise<s
 
   if (anthropicKey.value.length > 0) {
     notes.push(
-      `ANTHROPIC_API_KEY を検出しました (${describeWorkspaceSecretSource(anthropicKey.source)})。anthropic/* model では direct Anthropic runtime を優先します。`
+      `ANTHROPIC_API_KEY を検出しました (${describeWorkspaceSecretSource(anthropicKey.source)})。anthropic/* model では direct Anthropic runtime を優先します。claude-agent/* model にはこのAPI keyを渡しません。`
     );
   }
 
   if (openAiKey.value.length > 0) {
     notes.push(
-      `OPENAI_API_KEY を検出しました (${describeWorkspaceSecretSource(openAiKey.source)})。openai/* model では direct OpenAI runtime を優先します。`
+      `OPENAI_API_KEY を検出しました (${describeWorkspaceSecretSource(openAiKey.source)})。openai/* model では direct OpenAI runtime を優先します。codex/* model にはこのAPI keyを渡しません。`
     );
   }
 
@@ -3599,6 +3710,42 @@ function buildDirectExecutionRuntime(
     mode: "openai-direct",
     modelId: directProvider.modelId
   };
+}
+
+function buildExternalSdkExecutionRuntime(
+  externalSdk: ResolvedExternalSdkRuntime,
+  workspaceRootPath: string | null
+): AiAgentExecutionRuntime {
+  if (externalSdk.provider === "claude-agent") {
+    return {
+      apiKey: null,
+      mode: "claude-agent-sdk",
+      modelId: externalSdk.modelId,
+      sdkModelId: externalSdk.sdkModelId,
+      secretSource: externalSdk.source,
+      workspaceRootPath
+    };
+  }
+
+  return {
+    apiKey: null,
+    mode: "codex-sdk",
+    modelId: externalSdk.modelId,
+    sdkModelId: externalSdk.sdkModelId,
+    secretSource: externalSdk.source,
+    workspaceRootPath
+  };
+}
+
+function buildExternalSdkRequestErrorMessage(
+  externalSdk: ResolvedExternalSdkRuntime,
+  message: string
+): string {
+  if (externalSdk.provider === "claude-agent") {
+    return `${message}\n\nClaude Agent SDK runtime では IntegralNotes から ANTHROPIC_API_KEY を渡していません。Claude Code SDK/CLI 側のローカル認証状態と model ID (${externalSdk.sdkModelId ?? externalSdk.modelId}) を確認してください。`;
+  }
+
+  return `${message}\n\nCodex SDK runtime では IntegralNotes から OPENAI_API_KEY を渡していません。Codex SDK/CLI 側のローカル認証状態を確認してください。 model ID: ${externalSdk.sdkModelId ?? "Codex SDK default"}`;
 }
 
 function buildDirectProviderRequestErrorMessage(
@@ -3658,6 +3805,24 @@ async function resolveDirectProviderRuntime(
   };
 }
 
+async function resolveExternalSdkRuntime(
+  modelId: string
+): Promise<ResolvedExternalSdkRuntime | null> {
+  const provider = getModelProvider(modelId);
+
+  if (provider !== "claude-agent" && provider !== "codex") {
+    return null;
+  }
+
+  return {
+    apiKey: null,
+    modelId,
+    provider,
+    sdkModelId: toExternalSdkModelId(modelId),
+    source: "unset"
+  };
+}
+
 function toDirectProviderModelId(modelId: string, provider: DirectProvider): string {
   const directModelId = modelId.includes("/") ? modelId.slice(modelId.indexOf("/") + 1) : modelId;
 
@@ -3666,6 +3831,12 @@ function toDirectProviderModelId(modelId: string, provider: DirectProvider): str
   }
 
   return directModelId;
+}
+
+function toExternalSdkModelId(modelId: string): string | null {
+  const sdkModelId = modelId.includes("/") ? modelId.slice(modelId.indexOf("/") + 1) : modelId;
+
+  return sdkModelId === "default" ? null : sdkModelId;
 }
 
 async function fetchGatewayModels(): Promise<AiChatModelOption[]> {
@@ -3871,7 +4042,7 @@ function normalizeCatalogModelId(modelId: string): string {
   const trimmed = modelId.trim();
   const provider = getModelProvider(trimmed);
 
-  if (provider === "anthropic") {
+  if (provider === "anthropic" || provider === "claude-agent") {
     const slashIndex = trimmed.indexOf("/");
     const prefix = slashIndex >= 0 ? trimmed.slice(0, slashIndex + 1) : "";
     const directId = slashIndex >= 0 ? trimmed.slice(slashIndex + 1) : trimmed;

@@ -276,6 +276,15 @@ export function createIntegralOutputPathRandomSuffix(): string {
     .toUpperCase();
 }
 
+export function createIntegralBlockId(): string {
+  const random =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+
+  return `BLK-${random.replaceAll("-", "").slice(0, 8).toUpperCase()}`;
+}
+
 export interface CreateDefaultIntegralOutputPathOptions {
   analysisDisplayName?: string | null;
   outputRoot?: string | null;
@@ -313,6 +322,30 @@ export function createDefaultIntegralOutputPathWithRandomSuffix(
     createIntegralOutputPathRandomSuffix(),
     options
   );
+}
+
+export function createInitialIntegralBlock(
+  definition: IntegralBlockTypeDefinition,
+  outputOptions: CreateDefaultIntegralOutputPathOptions = {}
+): IntegralBlockDocument {
+  const defaultOutputOptions = {
+    ...outputOptions,
+    analysisDisplayName: outputOptions.analysisDisplayName ?? definition.title
+  };
+
+  return {
+    "block-type": definition.blockType,
+    id: createIntegralBlockId(),
+    inputs: Object.fromEntries(definition.inputSlots.map((slot) => [slot.name, null])),
+    outputs: Object.fromEntries(
+      definition.outputSlots.map((slot) => [
+        slot.name,
+        createDefaultIntegralOutputPathWithRandomSuffix(slot, defaultOutputOptions)
+      ])
+    ),
+    params: createDefaultIntegralParams(definition.paramsSchema),
+    plugin: definition.pluginId
+  };
 }
 
 export function formatIntegralOutputTimestamp(value: Date | string): string {

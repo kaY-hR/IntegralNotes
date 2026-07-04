@@ -207,7 +207,7 @@ export interface AiChatStatus {
   availableModels: AiChatModelOption[];
   catalogRefreshedAt: string | null;
   defaultSystemPrompts: AiChatSystemPrompts;
-  implementationMode: "direct" | "gateway" | "stub";
+  implementationMode: "claude-agent-sdk" | "codex-sdk" | "direct" | "gateway" | "stub";
   mcpEnabled: boolean;
   modelCatalogSource: "fallback" | "live";
   notes: string[];
@@ -268,6 +268,7 @@ export interface SubmitAiChatRequest {
 
 export interface SubmitAiChatResult {
   messages: AiChatMessage[];
+  updatedWorkspaceRelativePaths: string[];
   userMessage?: AiChatMessage;
 }
 

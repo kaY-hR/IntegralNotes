@@ -6,7 +6,10 @@
 
 ## 実行経路
 
-1. `C:\ProgramData\Shimadzu\LabSolutionsSync\Setting\Setting.xml` を読み、`instrument-no` に一致する `InputFolder` と `CompletedFolder` を取得する。
+1. `Setting.xml` を読み、`instrument-no` に一致する `InputFolder` と `CompletedFolder` を取得する。
+   - `sync-setting-xml-path` parameter があればそれを使う。
+   - parameter が無ければ `LabSolSyncSettingPath` 環境変数を使う。
+   - 環境変数も無ければ `C:\ProgramData\Shimadzu\LabSolutionsSync\Setting\Setting.xml` を使う。
 2. Sync input folder の `test.txt` / `method-template.lcm` / `Open.txt` だけを削除する。旧名の `test.lcm` も残存時は削除する。
 3. `SyncTemplates/batch-template.txt` から `test.txt` を生成する。
    - renderer の `time-prog` を `LCタイムプログラム` 列に反映する。
@@ -48,7 +51,7 @@ renderer が主に使う parameter:
 手動 YAML 編集で指定できる parameter:
 
 - `instrument-no`: default `1`
-- `sync-setting-xml-path`: default `C:\ProgramData\Shimadzu\LabSolutionsSync\Setting\Setting.xml`
+- `sync-setting-xml-path`: `Setting.xml` path を明示上書きする場合に指定する。未指定時は `LabSolSyncSettingPath` 環境変数、さらに無ければ `C:\ProgramData\Shimadzu\LabSolutionsSync\Setting\Setting.xml`
 - `batch-template-path`: batch template を上書きしたい場合
 - `method-template-path`: method input が無い場合の method template を上書きしたい場合
 - `wash-concentration`: default `95`
@@ -58,6 +61,17 @@ renderer が主に使う parameter:
   - 実際の待機上限は `max(timeout-seconds, analysis-time + wash-time-minutes + equilibration-time-minutes + 10分)`。
   - 長い分析では固定10分で timeout しないよう、LC実行時間に10分のバッファを足す。
 - `polling-interval-seconds`: default `5`
+
+## LabSyncDummy 切り替え
+
+`LabSyncDummy` は LabSolutions Sync 互換の folder IO dummy として動く。
+`shimadzu-lc` plugin 側では dummy 固有 API を呼ばず、`Setting.xml` の解決先だけを `LabSolSyncSettingPath` 環境変数で切り替える。
+
+- 実機: `C:\ProgramData\Shimadzu\LabSolutionsSync\Setting\Setting.xml`
+- dummy: `%LOCALAPPDATA%\LabSyncDummy\profiles\default\Setting.xml`
+
+`C:\Users\shimadzu\Desktop\_Root\30_MD\LabSyncDummy\scripts\switch-to-dummy.bat` または dummy profile 内の `switch-to-dummy.bat` で `LabSolSyncSettingPath` を dummy 側へ切り替えられる。
+`setx` で設定した環境変数は実行中プロセスには反映されないため、切り替え後は IntegralNotes を再起動してから測定 block を実行する。
 
 ## 安全方針
 
