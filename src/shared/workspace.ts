@@ -477,6 +477,7 @@ export interface IntegralNotesApi {
   createAiChatSession: (request: CreateAiChatSessionRequest) => Promise<AiChatHistorySnapshot>;
   saveAiChatSession: (request: SaveAiChatSessionRequest) => Promise<AiChatHistorySnapshot>;
   switchAiChatSession: (sessionId: string) => Promise<AiChatHistorySnapshot>;
+  renameAiChatSession: (sessionId: string, title: string) => Promise<AiChatHistorySnapshot>;
   deleteAiChatSession: (sessionId: string) => Promise<AiChatHistorySnapshot>;
   listInlineActions: () => Promise<InlineActionDefinition[]>;
   saveInlineAction: (request: SaveInlineActionRequest) => Promise<InlineActionDefinition>;

@@ -1585,6 +1585,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle("ai-chat:createSession", async (_event, request) => aiChatService.createSession(request));
   ipcMain.handle("ai-chat:saveSession", async (_event, request) => aiChatService.saveSession(request));
   ipcMain.handle("ai-chat:switchSession", async (_event, sessionId) => aiChatService.switchSession(sessionId));
+  ipcMain.handle("ai-chat:renameSession", async (_event, sessionId: string, title: string) =>
+    aiChatService.renameSession(sessionId, title)
+  );
   ipcMain.handle("ai-chat:deleteSession", async (_event, sessionId) => aiChatService.deleteSession(sessionId));
   ipcMain.handle("ai-chat:listInlineActions", async () => aiChatService.listInlineActions());
   ipcMain.handle("ai-chat:saveInlineAction", async (_event, request) =>

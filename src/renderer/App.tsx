@@ -18,6 +18,7 @@ import type {
   ResolveIntegralManagedDataTrackingIssueRequest
 } from "../shared/integral";
 import type {
+  AiChatSessionSummary,
   AiHostCommandApprovalRequest,
   AiHostCommandExecutionUpdate
 } from "../shared/aiChat";
@@ -74,6 +75,11 @@ import {
 } from "./workspaceOpenEvents";
 import { InlineActionSettingsDialog } from "./InlineActionSettingsDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import {
+  AI_CHAT_HISTORY_CHANGED_EVENT,
+  AI_CHAT_HISTORY_EXTERNAL_UPDATE_EVENT,
+  AI_CHAT_SELECT_SESSION_EVENT
+} from "./aiChatEvents";
 import { ThirdPartyNoticesDialog } from "./ThirdPartyNoticesDialog";
 
 type ReadonlyWorkspaceFileKind = Exclude<WorkspaceFileViewKind, "markdown">;
@@ -177,6 +183,25 @@ const EXPLORER_OPEN_TABS_HEIGHT_STORAGE_KEY = "integralnotes.explorerOpenTabsHei
 const DEFAULT_EXPLORER_OPEN_TABS_HEIGHT = 140;
 const MIN_EXPLORER_OPEN_TABS_HEIGHT = 64;
 const MAX_EXPLORER_OPEN_TABS_HEIGHT = 420;
+const EXPLORER_CHAT_PANE_HEIGHT_STORAGE_KEY = "integralnotes.explorerChatPaneHeight";
+const DEFAULT_EXPLORER_CHAT_PANE_HEIGHT = 160;
+const SIDEBAR_WIDTH_STORAGE_KEY = "integralnotes.sidebarWidth";
+const DEFAULT_SIDEBAR_WIDTH = 296;
+const MIN_SIDEBAR_WIDTH = 200;
+const MAX_SIDEBAR_WIDTH = 600;
+
+function collectLayoutTabs(model: FlexLayout.Model): Array<{ id: string; name: string }> {
+  const tabs: Array<{ id: string; name: string }> = [];
+
+  model.visitNodes((node) => {
+    if (node.getType() === "tab") {
+      const tabNode = node as FlexLayout.TabNode;
+      tabs.push({ id: tabNode.getId(), name: tabNode.getName() });
+    }
+  });
+
+  return tabs;
+}
 const DEFAULT_MARKDOWN_EDITOR_WIDTH = 980;
 const MIN_MARKDOWN_EDITOR_WIDTH = 560;
 const MAX_MARKDOWN_EDITOR_WIDTH = 1360;
@@ -1273,6 +1298,35 @@ export function App(): JSX.Element {
     return DEFAULT_EXPLORER_OPEN_TABS_HEIGHT;
   });
   const explorerDividerDragRef = useRef<{ startHeight: number; startY: number } | null>(null);
+  const [layoutRevision, setLayoutRevision] = useState(0);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const storedValue = Number(window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY) ?? "");
+
+    if (Number.isFinite(storedValue) && storedValue > 0) {
+      return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, storedValue));
+    }
+
+    return DEFAULT_SIDEBAR_WIDTH;
+  });
+  const [chatSessions, setChatSessions] = useState<AiChatSessionSummary[]>([]);
+  const [chatActiveSessionId, setChatActiveSessionId] = useState<string | null>(null);
+  const [chatPaneCollapsed, setChatPaneCollapsed] = useState(false);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renameInputValue, setRenameInputValue] = useState("");
+  const [chatPaneHeight, setChatPaneHeight] = useState<number>(() => {
+    const storedValue = Number(
+      window.localStorage.getItem(EXPLORER_CHAT_PANE_HEIGHT_STORAGE_KEY) ?? ""
+    );
+
+    if (Number.isFinite(storedValue) && storedValue > 0) {
+      return Math.min(
+        MAX_EXPLORER_OPEN_TABS_HEIGHT,
+        Math.max(MIN_EXPLORER_OPEN_TABS_HEIGHT, storedValue)
+      );
+    }
+
+    return DEFAULT_EXPLORER_CHAT_PANE_HEIGHT;
+  });
   const [inlineActionSettingsDialogOpen, setInlineActionSettingsDialogOpen] = useState(false);
   const [thirdPartyNoticesDialogOpen, setThirdPartyNoticesDialogOpen] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
@@ -2018,6 +2072,135 @@ export function App(): JSX.Element {
       // localStorage が使えない環境では高さを永続化しない
     }
   }, [openEditorsHeight]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(EXPLORER_CHAT_PANE_HEIGHT_STORAGE_KEY, String(chatPaneHeight));
+    } catch {
+      // localStorage が使えない環境では高さを永続化しない
+    }
+  }, [chatPaneHeight]);
+
+  const refreshChatSessions = async (): Promise<void> => {
+    try {
+      const snapshot = await window.integralNotes.getAiChatHistory();
+      setChatSessions(snapshot.sessions);
+      setChatActiveSessionId(snapshot.activeSessionId);
+    } catch {
+      // AI Chat 履歴を取得できない場合は欄を空のままにする
+    }
+  };
+
+  useEffect(() => {
+    void refreshChatSessions();
+
+    const handleHistoryChanged = (): void => {
+      void refreshChatSessions();
+    };
+
+    window.addEventListener(AI_CHAT_HISTORY_CHANGED_EVENT, handleHistoryChanged);
+
+    return () => {
+      window.removeEventListener(AI_CHAT_HISTORY_CHANGED_EVENT, handleHistoryChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
+    } catch {
+      // localStorage が使えない環境では幅を永続化しない
+    }
+  }, [sidebarWidth]);
+
+  const handleSidebarResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+
+    const handlePointerMove = (moveEvent: PointerEvent): void => {
+      const nextWidth = Math.min(
+        MAX_SIDEBAR_WIDTH,
+        Math.max(MIN_SIDEBAR_WIDTH, startWidth + (moveEvent.clientX - startX))
+      );
+      setSidebarWidth(nextWidth);
+    };
+
+    const handlePointerUp = (): void => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+  };
+
+  const openChatSession = (sessionId: string): void => {
+    const aiChatTabId = toWorkspaceToolTabId("builtin:ai-chat");
+
+    if (model.getNodeById(aiChatTabId)) {
+      selectLayoutTab(aiChatTabId);
+
+      if (sessionId !== chatActiveSessionId) {
+        window.dispatchEvent(new CustomEvent(AI_CHAT_SELECT_SESSION_EVENT, { detail: sessionId }));
+      }
+
+      return;
+    }
+
+    void window.integralNotes
+      .switchAiChatSession(sessionId)
+      .then(() => {
+        setChatActiveSessionId(sessionId);
+        openWorkspaceToolPlugin("builtin:ai-chat");
+      })
+      .catch((error) => {
+        setStatusMessage(toErrorMessage(error));
+      });
+  };
+
+  const commitChatSessionRename = async (): Promise<void> => {
+    const sessionId = renamingSessionId;
+    const nextTitle = renameInputValue.trim();
+    setRenamingSessionId(null);
+
+    if (!sessionId || nextTitle.length === 0) {
+      return;
+    }
+
+    try {
+      const snapshot = await window.integralNotes.renameAiChatSession(sessionId, nextTitle);
+      setChatSessions(snapshot.sessions);
+      setChatActiveSessionId(snapshot.activeSessionId);
+      window.dispatchEvent(new CustomEvent(AI_CHAT_HISTORY_EXTERNAL_UPDATE_EVENT));
+    } catch (error) {
+      setStatusMessage(toErrorMessage(error));
+    }
+  };
+
+  const handleChatDividerPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+
+    const startY = event.clientY;
+    const startHeight = chatPaneHeight;
+
+    const handlePointerMove = (moveEvent: PointerEvent): void => {
+      const nextHeight = Math.min(
+        MAX_EXPLORER_OPEN_TABS_HEIGHT,
+        Math.max(MIN_EXPLORER_OPEN_TABS_HEIGHT, startHeight - (moveEvent.clientY - startY))
+      );
+      setChatPaneHeight(nextHeight);
+    };
+
+    const handlePointerUp = (): void => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -4063,6 +4246,8 @@ export function App(): JSX.Element {
     nextModel: FlexLayout.Model,
     action: FlexLayout.Action
   ): void => {
+    setLayoutRevision((current) => current + 1);
+
     if (action.type === FlexLayout.Actions.DELETE_TAB) {
       const relativePath = toRelativePathFromTabId(action.data.node as string);
 
@@ -4321,6 +4506,11 @@ export function App(): JSX.Element {
     );
   };
 
+  const openLayoutTabs = useMemo(
+    () => collectLayoutTabs(model),
+    [model, layoutRevision, openTabs]
+  );
+
   const renderExplorerSidebarView = (): JSX.Element => (
     <div className="sidebar__panel">
       {workspace ? (
@@ -4341,44 +4531,55 @@ export function App(): JSX.Element {
                 <path d="M3.5 6l4.5 4.5L12.5 6" />
               </svg>
               <span className="explorer-pane__fold-label">開いているタブ</span>
-              <span className="explorer-pane__count">{Object.keys(openTabs).length}</span>
+              <span className="explorer-pane__count">{openLayoutTabs.length}</span>
             </button>
           </div>
 
           {!openEditorsCollapsed ? (
             <div className="explorer-open-list">
-              {Object.keys(openTabs).length === 0 ? (
+              {openLayoutTabs.length === 0 ? (
                 <p className="explorer-open-list__empty">開いているタブはありません。</p>
               ) : (
-                Object.values(openTabs).map((tab) => {
-                  const tabBaseName = tab.relativePath.split(/[\\/]/u).pop() ?? tab.relativePath;
-                  const isActiveTab = selectedTabPath === tab.relativePath;
+                openLayoutTabs.map((layoutTab) => {
+                  const tabRelativePath = toRelativePathFromTabId(layoutTab.id);
+                  const fileTab = tabRelativePath ? openTabs[tabRelativePath] : undefined;
+                  const isActiveTab = selectedTabId === layoutTab.id;
+
+                  const closeLayoutTab = (): void => {
+                    if (tabRelativePath) {
+                      requestCloseDirtyTab(tabRelativePath);
+                      return;
+                    }
+
+                    model.doAction(FlexLayout.Actions.deleteTab(layoutTab.id));
+                    syncSelectedLayoutTab(findSelectedTabId(model));
+                  };
 
                   return (
                     <div
                       className={`explorer-open-row${isActiveTab ? " explorer-open-row--active" : ""}`}
-                      key={tab.relativePath}
+                      key={layoutTab.id}
                       onClick={() => {
-                        selectLayoutTab(toTabId(tab.relativePath));
+                        selectLayoutTab(layoutTab.id);
                       }}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          selectLayoutTab(toTabId(tab.relativePath));
+                          selectLayoutTab(layoutTab.id);
                         }
                       }}
                       role="button"
                       tabIndex={0}
-                      title={tab.relativePath}
+                      title={tabRelativePath ?? layoutTab.name}
                     >
-                      <span className="explorer-open-row__name">{tabBaseName}</span>
-                      {isDirty(tab) ? <span className="explorer-open-row__dirty" /> : null}
+                      <span className="explorer-open-row__name">{layoutTab.name}</span>
+                      {fileTab && isDirty(fileTab) ? <span className="explorer-open-row__dirty" /> : null}
                       <button
-                        aria-label={`${tabBaseName} を閉じる`}
+                        aria-label={`${layoutTab.name} を閉じる`}
                         className="explorer-open-row__close"
                         onClick={(event) => {
                           event.stopPropagation();
-                          requestCloseDirtyTab(tab.relativePath);
+                          closeLayoutTab();
                         }}
                         title="閉じる"
                         type="button"
@@ -4678,6 +4879,113 @@ export function App(): JSX.Element {
       </div>
       ) : null}
       </section>
+
+      {workspace ? (
+        <>
+          {!treeSectionCollapsed && !chatPaneCollapsed ? (
+            <div
+              aria-orientation="horizontal"
+              className="explorer-split-divider"
+              onPointerDown={handleChatDividerPointerDown}
+              role="separator"
+            />
+          ) : null}
+
+          <section
+            className={`explorer-pane explorer-pane--tabs${chatPaneCollapsed ? " explorer-pane--collapsed" : ""}`}
+            style={chatPaneCollapsed ? undefined : { height: chatPaneHeight }}
+          >
+            <div className="explorer-pane__head">
+              <button
+                aria-expanded={!chatPaneCollapsed}
+                className="explorer-pane__fold"
+                onClick={() => {
+                  setChatPaneCollapsed((current) => !current);
+                }}
+                type="button"
+              >
+                <svg aria-hidden="true" className="explorer-pane__chevron" viewBox="0 0 16 16">
+                  <path d="M3.5 6l4.5 4.5L12.5 6" />
+                </svg>
+                <span className="explorer-pane__fold-label">チャット履歴</span>
+                <span className="explorer-pane__count">{chatSessions.length}</span>
+              </button>
+            </div>
+
+            {!chatPaneCollapsed ? (
+              <div className="explorer-open-list">
+                {chatSessions.length === 0 ? (
+                  <p className="explorer-open-list__empty">チャット履歴はありません。</p>
+                ) : (
+                  chatSessions.map((session) =>
+                    renamingSessionId === session.id ? (
+                      <div className="explorer-open-row" key={session.id}>
+                        <input
+                          autoFocus
+                          className="explorer-open-row__rename-input"
+                          onBlur={() => {
+                            void commitChatSessionRename();
+                          }}
+                          onChange={(event) => {
+                            setRenameInputValue(event.target.value);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              void commitChatSessionRename();
+                            } else if (event.key === "Escape") {
+                              setRenamingSessionId(null);
+                            }
+                          }}
+                          spellCheck={false}
+                          type="text"
+                          value={renameInputValue}
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        className={`explorer-open-row${
+                          chatActiveSessionId === session.id ? " explorer-open-row--active" : ""
+                        }`}
+                        key={session.id}
+                        onClick={() => {
+                          openChatSession(session.id);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            openChatSession(session.id);
+                          }
+                        }}
+                        role="button"
+                        tabIndex={0}
+                        title={session.lastMessageText ?? session.title}
+                      >
+                        <span className="explorer-open-row__name">{session.title}</span>
+                        <button
+                          aria-label={`${session.title} の名前を変更`}
+                          className="explorer-open-row__close"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setRenamingSessionId(session.id);
+                            setRenameInputValue(session.title);
+                          }}
+                          title="名前を変更"
+                          type="button"
+                        >
+                          <svg aria-hidden="true" viewBox="0 0 16 16">
+                            <path d="M11.1 2.7l2.2 2.2-7.7 7.7-2.9.7.7-2.9z" />
+                          </svg>
+                        </button>
+                      </div>
+                    )
+                  )
+                )}
+              </div>
+            ) : null}
+          </section>
+        </>
+      ) : null}
     </div>
   );
 
@@ -4878,7 +5186,11 @@ export function App(): JSX.Element {
   ];
 
   return (
-    <div className="app-shell" data-dialog-open={hasBlockingDialog ? "true" : "false"}>
+    <div
+      className="app-shell"
+      data-dialog-open={hasBlockingDialog ? "true" : "false"}
+      style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
+    >
       <header aria-label="Application menu" className="app-menubar">
         {appMenuDefinitions.map((menu) => {
           const isOpen = activeAppMenuId === menu.id;
@@ -4992,6 +5304,12 @@ export function App(): JSX.Element {
         tabIndex={-1}
       >
         {activeSidebarView.render()}
+        <div
+          aria-orientation="vertical"
+          className="sidebar-resize-handle"
+          onPointerDown={handleSidebarResizePointerDown}
+          role="separator"
+        />
       </aside>
 
       <main className="workspace">
@@ -5480,77 +5798,80 @@ export function App(): JSX.Element {
 
       {welcomeVisible && !loadingWorkspace ? (
         <div className="welcome">
-          <div className="welcome__card">
+          <button
+            aria-label="閉じる"
+            className="welcome__close"
+            onClick={() => {
+              setWelcomeVisible(false);
+            }}
+            title="閉じる"
+            type="button"
+          >
+            <svg aria-hidden="true" viewBox="0 0 16 16">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+
+          <h1 className="welcome__title">IntegralNotes</h1>
+          <p className="welcome__sub">研究ノートとデータ解析の workspace</p>
+
+          <div className="welcome__actions">
             <button
-              aria-label="閉じる"
-              className="welcome__close"
+              className="button button--primary"
               onClick={() => {
-                setWelcomeVisible(false);
+                void openNewWorkspaceFolder();
               }}
-              title="閉じる"
               type="button"
             >
-              <svg aria-hidden="true" viewBox="0 0 16 16">
-                <path d="M4 4l8 8M12 4l-8 8" />
-              </svg>
+              新規作成
             </button>
-
-            <h1 className="welcome__title">IntegralNotes</h1>
-
-            <div className="welcome__actions">
+            <button
+              className="button"
+              onClick={() => {
+                void openWorkspaceFolder();
+              }}
+              type="button"
+            >
+              開く…
+            </button>
+            {workspace ? (
               <button
-                className="button button--primary"
+                className="button button--ghost"
                 onClick={() => {
-                  void openWorkspaceFolder();
+                  setWelcomeVisible(false);
                 }}
                 type="button"
               >
-                既存のワークスペースを開く…
+                {workspace.rootName} で続行
               </button>
-              <button
-                className="button"
-                onClick={() => {
-                  void openNewWorkspaceFolder();
-                }}
-                type="button"
-              >
-                新しいワークスペースを開く…
-              </button>
-              {workspace ? (
-                <button
-                  className="button button--ghost"
-                  onClick={() => {
-                    setWelcomeVisible(false);
-                  }}
-                  type="button"
-                >
-                  {workspace.rootName} で続行
-                </button>
-              ) : null}
-            </div>
-
-            <p className="welcome__recent-title">最近のワークスペース</p>
-            {recentWorkspaces.length > 0 ? (
-              <div className="welcome__recent">
-                {recentWorkspaces.map((entry) => (
-                  <button
-                    className="welcome__recent-row"
-                    key={entry.path}
-                    onClick={() => {
-                      void openKnownWorkspace(entry.path);
-                    }}
-                    title={entry.path}
-                    type="button"
-                  >
-                    <span className="welcome__recent-name">{entry.name}</span>
-                    <span className="welcome__recent-path">{entry.path}</span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="welcome__empty">まだありません。</p>
-            )}
+            ) : null}
           </div>
+
+          {recentWorkspaces.length > 0 ? (
+            <div className="welcome__recents">
+              <div className="welcome__recents-label">最近使ったworkspace</div>
+              {recentWorkspaces.map((entry) => (
+                <div
+                  className="welcome__recent-item"
+                  key={entry.path}
+                  onClick={() => {
+                    void openKnownWorkspace(entry.path);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      void openKnownWorkspace(entry.path);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                >
+                  {entry.name}
+                  <div className="welcome__recent-item-path">{entry.path}</div>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

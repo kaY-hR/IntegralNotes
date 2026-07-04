@@ -89,6 +89,7 @@ interface PersistedAiChatSession {
   id: string;
   messages: AiChatMessage[];
   title: string;
+  titleCustomized: boolean;
   updatedAt: string;
   workspaceRootName: string | null;
   workspaceRootPath: string | null;
@@ -443,7 +444,9 @@ export class AiChatService {
       ? {
           ...existingSession,
           messages: normalizedMessages,
-          title: deriveSessionTitle(normalizedMessages, existingSession.title),
+          title: existingSession.titleCustomized
+            ? existingSession.title
+            : deriveSessionTitle(normalizedMessages, existingSession.title),
           updatedAt: now,
           workspaceRootName: request.context.workspaceRootName,
           workspaceRootPath: this.workspaceService.currentRootPath ?? null
@@ -475,6 +478,37 @@ export class AiChatService {
     const nextHistory = normalizePersistedHistory({
       ...history,
       activeSessionId: sessionId
+    });
+
+    await this.writePersistedHistory(nextHistory);
+    return buildHistorySnapshot(nextHistory);
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<AiChatHistorySnapshot> {
+    const trimmedTitle = title.replace(/\s+/gu, " ").trim();
+
+    if (trimmedTitle.length === 0) {
+      throw new Error("チャットタイトルは空にできません。");
+    }
+
+    const history = await this.readPersistedHistory();
+
+    if (!history.sessions.some((session) => session.id === sessionId)) {
+      throw new Error("指定された AI Chat 履歴が見つかりません。");
+    }
+
+    const nextHistory = normalizePersistedHistory({
+      ...history,
+      sessions: history.sessions.map((session) =>
+        session.id === sessionId
+          ? {
+              ...session,
+              title: trimmedTitle,
+              titleCustomized: true,
+              updatedAt: new Date().toISOString()
+            }
+          : session
+      )
     });
 
     await this.writePersistedHistory(nextHistory);
@@ -1323,7 +1357,9 @@ export class AiChatService {
       ? {
           ...existingSession,
           messages: normalizedMessages,
-          title: deriveSessionTitle(normalizedMessages, existingSession.title),
+          title: existingSession.titleCustomized
+            ? existingSession.title
+            : deriveSessionTitle(normalizedMessages, existingSession.title),
           updatedAt: now,
           workspaceRootName: context.workspaceRootName,
           workspaceRootPath
@@ -3232,6 +3268,7 @@ function createPersistedChatSession({
     id: normalizeIdentifier(sessionId) ?? createChatSessionId(),
     messages: normalizedMessages,
     title: deriveSessionTitle(normalizedMessages, "New chat"),
+    titleCustomized: false,
     updatedAt: createdAt,
     workspaceRootName: context.workspaceRootName,
     workspaceRootPath
@@ -3287,12 +3324,14 @@ function normalizePersistedSession(value: unknown): PersistedAiChatSession | nul
   const createdAt = normalizeIsoTimestamp(value.createdAt) ?? getOldestMessageTimestamp(messages) ?? new Date().toISOString();
   const updatedAt = normalizeIsoTimestamp(value.updatedAt) ?? getNewestMessageTimestamp(messages) ?? createdAt;
   const persistedTitle = typeof value.title === "string" ? value.title.trim() : "";
+  const titleCustomized = value.titleCustomized === true && persistedTitle.length > 0;
 
   return {
     createdAt,
     id,
     messages,
-    title: deriveSessionTitle(messages, persistedTitle || "New chat"),
+    title: titleCustomized ? persistedTitle : deriveSessionTitle(messages, persistedTitle || "New chat"),
+    titleCustomized,
     updatedAt,
     workspaceRootName: normalizeNullableString(value.workspaceRootName),
     workspaceRootPath: normalizeNullableString(value.workspaceRootPath)

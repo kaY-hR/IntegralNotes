@@ -9,3 +9,4 @@ scripts/submit.bat
 **/__pycache__/
 .claude/
 .codex/
+.store/

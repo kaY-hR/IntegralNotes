@@ -141,6 +141,7 @@ const api: IntegralNotesApi = {
   createAiChatSession: (request) => ipcRenderer.invoke("ai-chat:createSession", request),
   saveAiChatSession: (request) => ipcRenderer.invoke("ai-chat:saveSession", request),
   switchAiChatSession: (sessionId) => ipcRenderer.invoke("ai-chat:switchSession", sessionId),
+  renameAiChatSession: (sessionId, title) => ipcRenderer.invoke("ai-chat:renameSession", sessionId, title),
   deleteAiChatSession: (sessionId) => ipcRenderer.invoke("ai-chat:deleteSession", sessionId),
   listInlineActions: () => ipcRenderer.invoke("ai-chat:listInlineActions"),
   saveInlineAction: (request) => ipcRenderer.invoke("ai-chat:saveInlineAction", request),

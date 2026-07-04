@@ -29,6 +29,11 @@ import {
 } from "../shared/aiChatSkills";
 import type { WorkspaceFileDocument } from "../shared/workspace";
 import { SettingsDialog } from "./SettingsDialog";
+import {
+  AI_CHAT_HISTORY_CHANGED_EVENT,
+  AI_CHAT_HISTORY_EXTERNAL_UPDATE_EVENT,
+  AI_CHAT_SELECT_SESSION_EVENT
+} from "./aiChatEvents";
 import { AiMarkdown } from "./AiMarkdown";
 import { AiSkillChips } from "./AiSkillChips";
 import { AiSkillCompletionList } from "./AiSkillCompletionList";
@@ -363,6 +368,46 @@ export function AIChatPanel({
       setIsSessionMutating(false);
     }
   };
+
+  const switchSessionRef = useRef(handleSwitchSession);
+  switchSessionRef.current = handleSwitchSession;
+
+  useEffect(() => {
+    if (!historySnapshot) {
+      return;
+    }
+
+    window.dispatchEvent(new CustomEvent(AI_CHAT_HISTORY_CHANGED_EVENT));
+  }, [historySnapshot]);
+
+  useEffect(() => {
+    const handleSelectSession = (event: Event): void => {
+      const sessionId = (event as CustomEvent<string>).detail;
+
+      if (typeof sessionId === "string" && sessionId.length > 0) {
+        void switchSessionRef.current(sessionId);
+      }
+    };
+
+    const handleExternalUpdate = (): void => {
+      void window.integralNotes
+        .getAiChatHistory()
+        .then((snapshot) => {
+          applyHistoryMetadata(snapshot);
+        })
+        .catch(() => {
+          // 外部更新の反映失敗は次回ロードで回復する
+        });
+    };
+
+    window.addEventListener(AI_CHAT_SELECT_SESSION_EVENT, handleSelectSession);
+    window.addEventListener(AI_CHAT_HISTORY_EXTERNAL_UPDATE_EVENT, handleExternalUpdate);
+
+    return () => {
+      window.removeEventListener(AI_CHAT_SELECT_SESSION_EVENT, handleSelectSession);
+      window.removeEventListener(AI_CHAT_HISTORY_EXTERNAL_UPDATE_EVENT, handleExternalUpdate);
+    };
+  }, []);
 
   const handleDeleteSession = async (sessionId: string): Promise<void> => {
     if (isSubmitting || isSessionMutating) {
