@@ -9,4 +9,3 @@ scripts/submit.bat
 **/__pycache__/
 .claude/
 .codex/
-docs/00_履歴/
