@@ -7,7 +7,8 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState
+  useState,
+  type PointerEvent as ReactPointerEvent
 } from "react";
 
 import type {
@@ -20,10 +21,7 @@ import type {
   AiHostCommandApprovalRequest,
   AiHostCommandExecutionUpdate
 } from "../shared/aiChat";
-import type {
-  AppSettings,
-  SaveAppSettingsRequest
-} from "../shared/appSettings";
+import type { AppSettings } from "../shared/appSettings";
 import { DEFAULT_LINK_PICKER_RANKING } from "../shared/appSettings";
 import type {
   CopyEntriesResult,
@@ -35,6 +33,7 @@ import type {
   SaveClipboardImageResult,
   WorkspaceEntry,
   WorkspaceEntryKind,
+  RecentWorkspaceEntry,
   WorkspaceFileDocument,
   WorkspaceFileViewKind,
   WorkspaceReplaceResult,
@@ -73,9 +72,8 @@ import {
   OPEN_MANAGED_DATA_NOTE_EVENT,
   OPEN_WORKSPACE_FILE_EVENT
 } from "./workspaceOpenEvents";
-import { AIChatSettingsDialog } from "./AIChatSettingsDialog";
-import { AppSettingsDialog } from "./AppSettingsDialog";
 import { InlineActionSettingsDialog } from "./InlineActionSettingsDialog";
+import { SettingsDialog } from "./SettingsDialog";
 import { ThirdPartyNoticesDialog } from "./ThirdPartyNoticesDialog";
 
 type ReadonlyWorkspaceFileKind = Exclude<WorkspaceFileViewKind, "markdown">;
@@ -112,7 +110,8 @@ type AppMenuId = "file" | "help" | "settings" | "tools";
 interface AppMenuCommand {
   disabled?: boolean;
   label: string;
-  onSelect: () => void;
+  onSelect?: () => void;
+  submenu?: AppMenuCommand[];
   title?: string;
 }
 
@@ -174,6 +173,10 @@ const BUILTIN_EXPLORER_SIDEBAR_VIEW_ID = "builtin:explorer";
 const BUILTIN_SEARCH_SIDEBAR_VIEW_ID = "builtin:search";
 const WORKSPACE_TOOL_TAB_ID_PREFIX = "workspace-tool::";
 const MARKDOWN_EDITOR_WIDTH_STORAGE_KEY = "integralnotes.markdownEditorWidth";
+const EXPLORER_OPEN_TABS_HEIGHT_STORAGE_KEY = "integralnotes.explorerOpenTabsHeight";
+const DEFAULT_EXPLORER_OPEN_TABS_HEIGHT = 140;
+const MIN_EXPLORER_OPEN_TABS_HEIGHT = 64;
+const MAX_EXPLORER_OPEN_TABS_HEIGHT = 420;
 const DEFAULT_MARKDOWN_EDITOR_WIDTH = 980;
 const MIN_MARKDOWN_EDITOR_WIDTH = 560;
 const MAX_MARKDOWN_EDITOR_WIDTH = 1360;
@@ -1250,12 +1253,29 @@ export function App(): JSX.Element {
   const [workspaceReplacePending, setWorkspaceReplacePending] = useState(false);
   const [workspaceSearchError, setWorkspaceSearchError] = useState<string | null>(null);
   const [dataRegistrationDialogOpen, setDataRegistrationDialogOpen] = useState(false);
-  const [appSettingsDialogOpen, setAppSettingsDialogOpen] = useState(false);
-  const [aiSettingsDialogOpen, setAiSettingsDialogOpen] = useState(false);
+  const [settingsDialogPage, setSettingsDialogPage] = useState<"aichat" | "general" | null>(null);
+  const [recentWorkspaces, setRecentWorkspaces] = useState<RecentWorkspaceEntry[]>([]);
+  const [welcomeVisible, setWelcomeVisible] = useState(true);
+  const [openEditorsCollapsed, setOpenEditorsCollapsed] = useState(false);
+  const [treeSectionCollapsed, setTreeSectionCollapsed] = useState(false);
+  const [openEditorsHeight, setOpenEditorsHeight] = useState<number>(() => {
+    const storedValue = Number(
+      window.localStorage.getItem(EXPLORER_OPEN_TABS_HEIGHT_STORAGE_KEY) ?? ""
+    );
+
+    if (Number.isFinite(storedValue) && storedValue > 0) {
+      return Math.min(
+        MAX_EXPLORER_OPEN_TABS_HEIGHT,
+        Math.max(MIN_EXPLORER_OPEN_TABS_HEIGHT, storedValue)
+      );
+    }
+
+    return DEFAULT_EXPLORER_OPEN_TABS_HEIGHT;
+  });
+  const explorerDividerDragRef = useRef<{ startHeight: number; startY: number } | null>(null);
   const [inlineActionSettingsDialogOpen, setInlineActionSettingsDialogOpen] = useState(false);
   const [thirdPartyNoticesDialogOpen, setThirdPartyNoticesDialogOpen] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
-  const [appSettingsPending, setAppSettingsPending] = useState(false);
   const [hostCommandDialog, setHostCommandDialog] = useState<HostCommandDialogState | null>(null);
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginDefinition[]>([]);
   const [pluginCatalogRevision, setPluginCatalogRevision] = useState(0);
@@ -1286,8 +1306,7 @@ export function App(): JSX.Element {
     deleteDialog !== null ||
     datasetCreationDialog !== null ||
     dataRegistrationDialogOpen ||
-    appSettingsDialogOpen ||
-    aiSettingsDialogOpen ||
+    settingsDialogPage !== null ||
     inlineActionSettingsDialogOpen ||
     thirdPartyNoticesDialogOpen ||
     hostCommandDialog !== null;
@@ -1879,6 +1898,7 @@ export function App(): JSX.Element {
         resetTabs: true,
         statusMessage: `${snapshot.rootName} を開きました`
       });
+      setWelcomeVisible(false);
       await Promise.all([refreshManagedDataTrackingIssues(), refreshAssetCatalog()]);
     } catch (error) {
       setStatusMessage(toErrorMessage(error));
@@ -1886,6 +1906,115 @@ export function App(): JSX.Element {
       setLoadingWorkspace(false);
     }
   };
+
+  const openKnownWorkspace = async (rootPath: string): Promise<void> => {
+    setLoadingWorkspace(true);
+
+    try {
+      const snapshot = await window.integralNotes.openKnownWorkspaceFolder(rootPath);
+
+      if (!snapshot) {
+        return;
+      }
+
+      invalidateWorkspaceRuntime();
+      applyWorkspaceSnapshot(snapshot, {
+        resetTabs: true,
+        statusMessage: `${snapshot.rootName} を開きました`
+      });
+      setWelcomeVisible(false);
+      await Promise.all([refreshManagedDataTrackingIssues(), refreshAssetCatalog()]);
+    } catch (error) {
+      setStatusMessage(toErrorMessage(error));
+    } finally {
+      setLoadingWorkspace(false);
+    }
+  };
+
+  const openNewWorkspaceFolder = async (): Promise<void> => {
+    setLoadingWorkspace(true);
+
+    try {
+      const result = await window.integralNotes.openNewWorkspaceFolder();
+
+      if (!result) {
+        setStatusMessage("フォルダ選択をキャンセルしました。");
+        return;
+      }
+
+      invalidateWorkspaceRuntime();
+      applyWorkspaceSnapshot(result.snapshot, {
+        resetTabs: true,
+        statusMessage: result.templateApplied
+          ? `${result.snapshot.rootName} を新しいワークスペースとして作成しました`
+          : `${result.snapshot.rootName} を開きました（空でないフォルダのため template は適用していません）`
+      });
+      setWelcomeVisible(false);
+      await Promise.all([refreshManagedDataTrackingIssues(), refreshAssetCatalog()]);
+    } catch (error) {
+      setStatusMessage(toErrorMessage(error));
+    } finally {
+      setLoadingWorkspace(false);
+    }
+  };
+
+  const handleExplorerDividerPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+    explorerDividerDragRef.current = { startHeight: openEditorsHeight, startY: event.clientY };
+
+    const handlePointerMove = (moveEvent: PointerEvent): void => {
+      const dragState = explorerDividerDragRef.current;
+
+      if (!dragState) {
+        return;
+      }
+
+      const nextHeight = Math.min(
+        MAX_EXPLORER_OPEN_TABS_HEIGHT,
+        Math.max(
+          MIN_EXPLORER_OPEN_TABS_HEIGHT,
+          dragState.startHeight + (moveEvent.clientY - dragState.startY)
+        )
+      );
+      setOpenEditorsHeight(nextHeight);
+    };
+
+    const handlePointerUp = (): void => {
+      explorerDividerDragRef.current = null;
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+  };
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(EXPLORER_OPEN_TABS_HEIGHT_STORAGE_KEY, String(openEditorsHeight));
+    } catch {
+      // localStorage が使えない環境では高さを永続化しない
+    }
+  }, [openEditorsHeight]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void window.integralNotes
+      .getRecentWorkspaces()
+      .then((entries) => {
+        if (!cancelled) {
+          setRecentWorkspaces(entries);
+        }
+      })
+      .catch(() => {
+        // 履歴の取得失敗は welcome 表示を妨げない
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace]);
 
   const applyWorkspaceTemplate = async (): Promise<void> => {
     if (!workspace) {
@@ -2040,20 +2169,15 @@ export function App(): JSX.Element {
   };
 
   const loadAppSettings = async (): Promise<void> => {
-    setAppSettingsPending(true);
-
     try {
       setAppSettings(await window.integralNotes.getAppSettings());
     } catch (error) {
       setStatusMessage(toErrorMessage(error));
-    } finally {
-      setAppSettingsPending(false);
     }
   };
 
   const openAppSettingsDialog = (): void => {
-    setAppSettingsDialogOpen(true);
-    void loadAppSettings();
+    setSettingsDialogPage("general");
   };
 
   const openInlineActionSettingsDialog = (): void => {
@@ -2062,19 +2186,6 @@ export function App(): JSX.Element {
 
   const openThirdPartyNoticesDialog = (): void => {
     setThirdPartyNoticesDialogOpen(true);
-  };
-
-  const saveAppSettings = async (request: SaveAppSettingsRequest): Promise<void> => {
-    setAppSettingsPending(true);
-
-    try {
-      const nextSettings = await window.integralNotes.saveAppSettings(request);
-      setAppSettings(nextSettings);
-      setAppSettingsDialogOpen(false);
-      setStatusMessage("設定を保存しました。");
-    } finally {
-      setAppSettingsPending(false);
-    }
   };
 
   const toggleHiddenEntriesVisibility = (): void => {
@@ -4083,7 +4194,105 @@ export function App(): JSX.Element {
   const renderExplorerSidebarView = (): JSX.Element => (
     <div className="sidebar__panel">
       {workspace ? (
-        <div className="sidebar__panel-header">
+        <section
+          className={`explorer-pane explorer-pane--tabs${openEditorsCollapsed ? " explorer-pane--collapsed" : ""}`}
+          style={openEditorsCollapsed ? undefined : { height: openEditorsHeight }}
+        >
+          <div className="explorer-pane__head">
+            <button
+              aria-expanded={!openEditorsCollapsed}
+              className="explorer-pane__fold"
+              onClick={() => {
+                setOpenEditorsCollapsed((current) => !current);
+              }}
+              type="button"
+            >
+              <svg aria-hidden="true" className="explorer-pane__chevron" viewBox="0 0 16 16">
+                <path d="M3.5 6l4.5 4.5L12.5 6" />
+              </svg>
+              <span className="explorer-pane__fold-label">開いているタブ</span>
+              <span className="explorer-pane__count">{Object.keys(openTabs).length}</span>
+            </button>
+          </div>
+
+          {!openEditorsCollapsed ? (
+            <div className="explorer-open-list">
+              {Object.keys(openTabs).length === 0 ? (
+                <p className="explorer-open-list__empty">開いているタブはありません。</p>
+              ) : (
+                Object.values(openTabs).map((tab) => {
+                  const tabBaseName = tab.relativePath.split(/[\\/]/u).pop() ?? tab.relativePath;
+                  const isActiveTab = selectedTabPath === tab.relativePath;
+
+                  return (
+                    <div
+                      className={`explorer-open-row${isActiveTab ? " explorer-open-row--active" : ""}`}
+                      key={tab.relativePath}
+                      onClick={() => {
+                        selectLayoutTab(toTabId(tab.relativePath));
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          selectLayoutTab(toTabId(tab.relativePath));
+                        }
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      title={tab.relativePath}
+                    >
+                      <span className="explorer-open-row__name">{tabBaseName}</span>
+                      {isDirty(tab) ? <span className="explorer-open-row__dirty" /> : null}
+                      <button
+                        aria-label={`${tabBaseName} を閉じる`}
+                        className="explorer-open-row__close"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          requestCloseDirtyTab(tab.relativePath);
+                        }}
+                        title="閉じる"
+                        type="button"
+                      >
+                        <svg aria-hidden="true" viewBox="0 0 16 16">
+                          <path d="M4 4l8 8M12 4l-8 8" />
+                        </svg>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {workspace && !openEditorsCollapsed && !treeSectionCollapsed ? (
+        <div
+          aria-orientation="horizontal"
+          className="explorer-split-divider"
+          onPointerDown={handleExplorerDividerPointerDown}
+          role="separator"
+        />
+      ) : null}
+
+      <section
+        className={`explorer-pane explorer-pane--tree${treeSectionCollapsed ? " explorer-pane--collapsed" : ""}`}
+      >
+      {workspace ? (
+        <div className="explorer-pane__head">
+          <button
+            aria-expanded={!treeSectionCollapsed}
+            className="explorer-pane__fold"
+            onClick={() => {
+              setTreeSectionCollapsed((current) => !current);
+            }}
+            type="button"
+          >
+            <svg aria-hidden="true" className="explorer-pane__chevron" viewBox="0 0 16 16">
+              <path d="M3.5 6l4.5 4.5L12.5 6" />
+            </svg>
+            <span className="explorer-pane__fold-label">{workspace.rootName}</span>
+          </button>
           <div className="sidebar__panel-actions">
             <button
               aria-label="New note"
@@ -4139,6 +4348,7 @@ export function App(): JSX.Element {
         </div>
       ) : null}
 
+      {!treeSectionCollapsed || !workspace ? (
       <div
         className={`sidebar__tree${dropTargetPath === "" ? " is-drop-target" : ""}`}
         onClick={(event) => {
@@ -4315,7 +4525,6 @@ export function App(): JSX.Element {
           <div className="sidebar__empty-state">
             <p className="sidebar__section-title">Workspace</p>
             <h2>ワークスペースが未設定です</h2>
-            <p>ファイルを表示するフォルダを選ぶと、ここにエクスプローラーを表示します。</p>
             <button
               className="button button--primary"
               onClick={() => {
@@ -4323,11 +4532,22 @@ export function App(): JSX.Element {
               }}
               type="button"
             >
-              フォルダを開く
+              既存のワークスペースを開く…
+            </button>
+            <button
+              className="button"
+              onClick={() => {
+                void openNewWorkspaceFolder();
+              }}
+              type="button"
+            >
+              新しいワークスペースを開く…
             </button>
           </div>
         )}
       </div>
+      ) : null}
+      </section>
     </div>
   );
 
@@ -4405,7 +4625,7 @@ export function App(): JSX.Element {
   }, [activeSidebarViewId, sidebarViewDefinitions]);
 
   const runAppMenuCommand = (command: AppMenuCommand): void => {
-    if (command.disabled) {
+    if (command.disabled || !command.onSelect) {
       return;
     }
 
@@ -4421,9 +4641,32 @@ export function App(): JSX.Element {
         {
           commands: [
             {
-              label: "フォルダを開く",
+              label: "既存のワークスペースを開く",
+              submenu: [
+                ...recentWorkspaces
+                  .filter(
+                    (entry) =>
+                      entry.path.toLowerCase() !== (workspace?.rootPath ?? "").toLowerCase()
+                  )
+                  .map((entry) => ({
+                    label: entry.name,
+                    onSelect: () => {
+                      void openKnownWorkspace(entry.path);
+                    },
+                    title: entry.path
+                  })),
+                {
+                  label: "フォルダを選択…",
+                  onSelect: () => {
+                    void openWorkspaceFolder();
+                  }
+                }
+              ]
+            },
+            {
+              label: "新しいワークスペースを開く…",
               onSelect: () => {
-                void openWorkspaceFolder();
+                void openNewWorkspaceFolder();
               }
             },
             {
@@ -4538,21 +4781,58 @@ export function App(): JSX.Element {
                 <div className="app-menubar__dropdown" role="menu">
                   {menu.sections.map((section, sectionIndex) => (
                     <div className="app-menubar__section" key={`${menu.id}-${sectionIndex}`}>
-                      {section.commands.map((command) => (
-                        <button
-                          className="app-menubar__item"
-                          disabled={command.disabled}
-                          key={command.label}
-                          onClick={() => {
-                            runAppMenuCommand(command);
-                          }}
-                          role="menuitem"
-                          title={command.title}
-                          type="button"
-                        >
-                          {command.label}
-                        </button>
-                      ))}
+                      {section.commands.map((command) =>
+                        command.submenu ? (
+                          <div className="app-menubar__subwrap" key={command.label}>
+                            <button
+                              className="app-menubar__item app-menubar__item--parent"
+                              disabled={command.disabled}
+                              role="menuitem"
+                              type="button"
+                            >
+                              {command.label}
+                              <svg
+                                aria-hidden="true"
+                                className="app-menubar__sub-caret"
+                                viewBox="0 0 16 16"
+                              >
+                                <path d="M6 3.5L11 8l-5 4.5" />
+                              </svg>
+                            </button>
+                            <div className="app-menubar__dropdown app-menubar__submenu" role="menu">
+                              {command.submenu.map((subcommand) => (
+                                <button
+                                  className="app-menubar__item"
+                                  disabled={subcommand.disabled}
+                                  key={`${subcommand.label}:${subcommand.title ?? ""}`}
+                                  onClick={() => {
+                                    runAppMenuCommand(subcommand);
+                                  }}
+                                  role="menuitem"
+                                  title={subcommand.title}
+                                  type="button"
+                                >
+                                  {subcommand.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            className="app-menubar__item"
+                            disabled={command.disabled}
+                            key={command.label}
+                            onClick={() => {
+                              runAppMenuCommand(command);
+                            }}
+                            role="menuitem"
+                            title={command.title}
+                            type="button"
+                          >
+                            {command.label}
+                          </button>
+                        )
+                      )}
                     </div>
                   ))}
                 </div>
@@ -5029,26 +5309,92 @@ export function App(): JSX.Element {
         />
       ) : null}
 
-      {appSettingsDialogOpen ? (
-        <AppSettingsDialog
-          onClose={() => {
-            setAppSettingsDialogOpen(false);
-          }}
-          onOpenAiSettings={() => {
-            setAiSettingsDialogOpen(true);
-          }}
-          onSave={saveAppSettings}
-          pending={appSettingsPending}
-          settings={appSettings}
-        />
+      {welcomeVisible && !loadingWorkspace ? (
+        <div className="welcome">
+          <div className="welcome__card">
+            <button
+              aria-label="閉じる"
+              className="welcome__close"
+              onClick={() => {
+                setWelcomeVisible(false);
+              }}
+              title="閉じる"
+              type="button"
+            >
+              <svg aria-hidden="true" viewBox="0 0 16 16">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
+
+            <h1 className="welcome__title">IntegralNotes</h1>
+
+            <div className="welcome__actions">
+              <button
+                className="button button--primary"
+                onClick={() => {
+                  void openWorkspaceFolder();
+                }}
+                type="button"
+              >
+                既存のワークスペースを開く…
+              </button>
+              <button
+                className="button"
+                onClick={() => {
+                  void openNewWorkspaceFolder();
+                }}
+                type="button"
+              >
+                新しいワークスペースを開く…
+              </button>
+              {workspace ? (
+                <button
+                  className="button button--ghost"
+                  onClick={() => {
+                    setWelcomeVisible(false);
+                  }}
+                  type="button"
+                >
+                  {workspace.rootName} で続行
+                </button>
+              ) : null}
+            </div>
+
+            <p className="welcome__recent-title">最近のワークスペース</p>
+            {recentWorkspaces.length > 0 ? (
+              <div className="welcome__recent">
+                {recentWorkspaces.map((entry) => (
+                  <button
+                    className="welcome__recent-row"
+                    key={entry.path}
+                    onClick={() => {
+                      void openKnownWorkspace(entry.path);
+                    }}
+                    title={entry.path}
+                    type="button"
+                  >
+                    <span className="welcome__recent-name">{entry.name}</span>
+                    <span className="welcome__recent-path">{entry.path}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="welcome__empty">まだありません。</p>
+            )}
+          </div>
+        </div>
       ) : null}
 
-      {aiSettingsDialogOpen ? (
-        <AIChatSettingsDialog
-          onClose={() => {
-            setAiSettingsDialogOpen(false);
+      {settingsDialogPage !== null ? (
+        <SettingsDialog
+          initialPage={settingsDialogPage}
+          onAppSettingsSaved={(nextSettings) => {
+            setAppSettings(nextSettings);
+            setStatusMessage("設定を保存しました。");
           }}
-          onError={setStatusMessage}
+          onClose={() => {
+            setSettingsDialogPage(null);
+          }}
         />
       ) : null}
 

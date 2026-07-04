@@ -325,6 +325,77 @@ function resolveInitialWorkspacePath(): string | undefined {
   return undefined;
 }
 
+interface RecentWorkspaceEntry {
+  name: string;
+  openedAt: string;
+  path: string;
+}
+
+function getRecentWorkspacesFilePath(): string {
+  return path.join(app.getPath("userData"), "recent-workspaces.json");
+}
+
+async function readRecentWorkspaceEntries(): Promise<RecentWorkspaceEntry[]> {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(await fs.readFile(getRecentWorkspacesFilePath(), "utf8"));
+  } catch {
+    return [];
+  }
+
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+
+  const entries: RecentWorkspaceEntry[] = [];
+
+  for (const item of parsed) {
+    if (
+      item &&
+      typeof item === "object" &&
+      typeof (item as RecentWorkspaceEntry).path === "string" &&
+      typeof (item as RecentWorkspaceEntry).name === "string"
+    ) {
+      const stats = await fs.stat((item as RecentWorkspaceEntry).path).catch(() => null);
+
+      if (stats?.isDirectory()) {
+        entries.push({
+          name: (item as RecentWorkspaceEntry).name,
+          openedAt:
+            typeof (item as RecentWorkspaceEntry).openedAt === "string"
+              ? (item as RecentWorkspaceEntry).openedAt
+              : "",
+          path: (item as RecentWorkspaceEntry).path
+        });
+      }
+    }
+  }
+
+  return entries;
+}
+
+async function recordRecentWorkspace(rootPath: string): Promise<void> {
+  try {
+    const resolvedPath = path.resolve(rootPath);
+    const currentEntries = await readRecentWorkspaceEntries();
+    const nextEntries: RecentWorkspaceEntry[] = [
+      {
+        name: path.basename(resolvedPath),
+        openedAt: new Date().toISOString(),
+        path: resolvedPath
+      },
+      ...currentEntries.filter(
+        (entry) => path.resolve(entry.path).toLowerCase() !== resolvedPath.toLowerCase()
+      )
+    ].slice(0, 10);
+
+    await fs.writeFile(getRecentWorkspacesFilePath(), JSON.stringify(nextEntries, null, 2), "utf8");
+  } catch {
+    // 履歴の保存失敗でワークスペースオープンを妨げない
+  }
+}
+
 function toVSCodeFileUri(absolutePath: string): string {
   return `vscode://file${pathToFileURL(absolutePath).pathname}`;
 }
@@ -801,6 +872,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle("workspace:getSnapshot", async () => {
     const snapshot = await workspaceService.getSnapshot();
     mainWindow?.setTitle(formatWindowTitle(snapshot));
+
+    if (snapshot?.rootPath) {
+      await recordRecentWorkspace(snapshot.rootPath);
+    }
+
     return snapshot;
   });
   ipcMain.handle("workspace:sync", async () => {
@@ -863,8 +939,62 @@ function registerIpcHandlers(): void {
     await getIntegralWorkspaceService().synchronizeManagedDataMetadata();
     await getRelationGraphService().synchronize();
     mainWindow.setTitle(formatWindowTitle(snapshot));
+    await recordRecentWorkspace(snapshot.rootPath);
 
     return snapshot;
+  });
+  ipcMain.handle("workspace:getRecent", async () => readRecentWorkspaceEntries());
+  ipcMain.handle("workspace:openKnownFolder", async (_event, rootPath: string) => {
+    if (!mainWindow) {
+      return null;
+    }
+
+    const stats = await fs.stat(rootPath).catch(() => null);
+
+    if (!stats?.isDirectory()) {
+      throw new Error(`ワークスペースフォルダが見つかりません: ${rootPath}`);
+    }
+
+    const snapshot = await workspaceService.setRootPath(rootPath);
+    await getIntegralWorkspaceService().synchronizeManagedDataMetadata();
+    await getRelationGraphService().synchronize();
+    mainWindow.setTitle(formatWindowTitle(snapshot));
+    await recordRecentWorkspace(snapshot.rootPath);
+
+    return snapshot;
+  });
+  ipcMain.handle("workspace:openNewFolder", async () => {
+    if (!mainWindow) {
+      return null;
+    }
+
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "新しいワークスペースを開く",
+      defaultPath: workspaceService.currentRootPath ?? app.getPath("documents"),
+      properties: ["openDirectory", "createDirectory"]
+    });
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+
+    const targetPath = result.filePaths[0];
+    const existingEntries = await fs.readdir(targetPath).catch(() => []);
+    let snapshot = await workspaceService.setRootPath(targetPath);
+    let templateApplied = false;
+
+    if (existingEntries.length === 0) {
+      const applyResult = await workspaceService.applyWorkspaceTemplate();
+      snapshot = applyResult.snapshot;
+      templateApplied = true;
+    }
+
+    await getIntegralWorkspaceService().synchronizeManagedDataMetadata();
+    await getRelationGraphService().synchronize();
+    mainWindow.setTitle(formatWindowTitle(snapshot));
+    await recordRecentWorkspace(snapshot.rootPath);
+
+    return { snapshot, templateApplied };
   });
   ipcMain.handle("relation-graph:getSnapshot", async () => getRelationGraphService().getSnapshot());
   ipcMain.handle(
