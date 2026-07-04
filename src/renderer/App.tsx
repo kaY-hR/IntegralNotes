@@ -1257,6 +1257,11 @@ export function App(): JSX.Element {
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
   const [appSettingsPending, setAppSettingsPending] = useState(false);
   const [hostCommandDialog, setHostCommandDialog] = useState<HostCommandDialogState | null>(null);
+  const [externalFileConflict, setExternalFileConflict] = useState<{
+    name: string;
+    relativePath: string;
+  } | null>(null);
+  const [externalFileConflictPending, setExternalFileConflictPending] = useState(false);
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginDefinition[]>([]);
   const [pluginCatalogRevision, setPluginCatalogRevision] = useState(0);
   const [markdownEditorWidth, setMarkdownEditorWidth] = useState(readStoredMarkdownEditorWidth);
@@ -1266,6 +1271,7 @@ export function App(): JSX.Element {
   const shouldAutoOpenInitialFileRef = useRef(false);
   const sidebarPanelRef = useRef<HTMLElement>(null);
   const workspaceSearchSequenceRef = useRef(0);
+  const externalFileConflictQueueRef = useRef<string[]>([]);
 
   const visibleWorkspaceEntries = workspace
     ? filterWorkspaceEntries(workspace.entries, showHiddenEntries)
@@ -1290,7 +1296,8 @@ export function App(): JSX.Element {
     aiSettingsDialogOpen ||
     inlineActionSettingsDialogOpen ||
     thirdPartyNoticesDialogOpen ||
-    hostCommandDialog !== null;
+    hostCommandDialog !== null ||
+    externalFileConflict !== null;
 
   useEffect(() => {
     openTabsRef.current = openTabs;
@@ -1561,13 +1568,28 @@ export function App(): JSX.Element {
         }
 
         applyWorkspaceSnapshot(event.snapshot);
-        const refreshedCount = await refreshCleanOpenMarkdownTabs();
         await Promise.all([refreshManagedDataTrackingIssues(), refreshAssetCatalog()]);
-        setStatusMessage(
-          refreshedCount > 0
-            ? `${event.message} 開いているMarkdown ${refreshedCount} 件を再読込しました。`
-            : event.message
-        );
+        setStatusMessage(event.message);
+      })();
+    });
+  });
+
+  useEffect(() => {
+    return window.integralNotes.onWorkspaceFilesChangedOnDisk((event) => {
+      void (async () => {
+        await handleWorkspaceFilesChangedOnDisk(event.relativePaths);
+
+        if (event.hasStructuralChange) {
+          try {
+            const snapshot = await window.integralNotes.getWorkspaceSnapshot();
+
+            if (snapshot) {
+              applyWorkspaceSnapshot(snapshot);
+            }
+          } catch {
+            // ワークスペース未設定などの一時的な失敗は無視する
+          }
+        }
       })();
     });
   });
@@ -2698,65 +2720,172 @@ export function App(): JSX.Element {
     });
   };
 
-  const refreshCleanOpenMarkdownTabs = async (): Promise<number> => {
-    const candidates = Object.values(openTabsRef.current).filter(
-      (tab): tab is OpenMarkdownTab => isMarkdownTab(tab) && !isDirty(tab)
-    );
-    let refreshedCount = 0;
+  const applyDiskDocumentToMarkdownTab = (
+    document: WorkspaceFileDocument,
+    options: { force: boolean }
+  ): void => {
+    const nextContent = document.content ?? "";
 
-    for (const tab of candidates) {
-      try {
-        const document = await window.integralNotes.readWorkspaceFile(tab.relativePath);
+    setOpenTabs((currentTabs) => {
+      const currentTab = currentTabs[document.relativePath];
 
-        if (document.kind !== "markdown") {
-          continue;
+      if (!isMarkdownTab(currentTab)) {
+        return currentTabs;
+      }
+
+      // 判定後にユーザー編集が割り込んだ場合は黙って上書きしない (次の検知/confirmに委ねる)
+      if (!options.force && isDirty(currentTab) && currentTab.content !== nextContent) {
+        return currentTabs;
+      }
+
+      if (
+        currentTab.content === nextContent &&
+        currentTab.savedContent === nextContent &&
+        currentTab.modifiedAt === document.modifiedAt &&
+        currentTab.name === document.name
+      ) {
+        return currentTabs;
+      }
+
+      const nextTab: OpenMarkdownTab = {
+        ...currentTab,
+        content: nextContent,
+        isSaving: false,
+        modifiedAt: document.modifiedAt,
+        name: document.name,
+        savedContent: nextContent
+      };
+
+      syncTabLabel(document.relativePath, nextTab.name, false);
+
+      return {
+        ...currentTabs,
+        [document.relativePath]: nextTab
+      };
+    });
+  };
+
+  const enqueueExternalFileConflict = (relativePath: string, name: string): void => {
+    setExternalFileConflict((current) => {
+      if (current) {
+        if (
+          current.relativePath !== relativePath &&
+          !externalFileConflictQueueRef.current.includes(relativePath)
+        ) {
+          externalFileConflictQueueRef.current.push(relativePath);
         }
 
-        const nextContent = document.content ?? "";
-        let didRefresh = false;
+        return current;
+      }
 
-        setOpenTabs((currentTabs) => {
-          const currentTab = currentTabs[tab.relativePath];
+      return { name, relativePath };
+    });
+  };
 
-          if (!isMarkdownTab(currentTab) || isDirty(currentTab)) {
-            return currentTabs;
-          }
+  const advanceExternalFileConflictQueue = (): void => {
+    while (externalFileConflictQueueRef.current.length > 0) {
+      const nextPath = externalFileConflictQueueRef.current.shift();
 
-          if (
-            currentTab.content === nextContent &&
-            currentTab.savedContent === nextContent &&
-            currentTab.modifiedAt === document.modifiedAt &&
-            currentTab.name === document.name
-          ) {
-            return currentTabs;
-          }
+      if (!nextPath) {
+        continue;
+      }
 
-          const nextTab: OpenMarkdownTab = {
-            ...currentTab,
-            content: nextContent,
-            isSaving: false,
-            modifiedAt: document.modifiedAt,
-            name: document.name,
-            savedContent: nextContent
-          };
-          didRefresh = true;
-          syncTabLabel(tab.relativePath, nextTab.name, false);
+      const tab = openTabsRef.current[nextPath];
 
-          return {
-            ...currentTabs,
-            [tab.relativePath]: nextTab
-          };
-        });
-
-        if (didRefresh) {
-          refreshedCount += 1;
-        }
-      } catch (error) {
-        console.warn("[Workspace] failed to refresh open markdown tab", tab.relativePath, error);
+      if (isMarkdownTab(tab) && isDirty(tab)) {
+        setExternalFileConflict({ name: tab.name, relativePath: nextPath });
+        return;
       }
     }
 
-    return refreshedCount;
+    setExternalFileConflict(null);
+  };
+
+  const handleWorkspaceFilesChangedOnDisk = async (
+    relativePaths: readonly string[]
+  ): Promise<void> => {
+    const uniquePaths = Array.from(new Set(relativePaths));
+    const nonMarkdownReloadTargets: string[] = [];
+
+    for (const relativePath of uniquePaths) {
+      const tab = openTabsRef.current[relativePath];
+
+      if (!tab) {
+        continue;
+      }
+
+      if (!isMarkdownTab(tab)) {
+        nonMarkdownReloadTargets.push(relativePath);
+        continue;
+      }
+
+      let document: WorkspaceFileDocument;
+
+      try {
+        document = await window.integralNotes.readWorkspaceFile(relativePath);
+      } catch {
+        // 削除・リネーム直後などで読めない場合はタブを維持する
+        continue;
+      }
+
+      if (document.kind !== "markdown") {
+        continue;
+      }
+
+      const currentTab = openTabsRef.current[relativePath];
+
+      if (!isMarkdownTab(currentTab)) {
+        continue;
+      }
+
+      const diskContent = document.content ?? "";
+
+      if (isDirty(currentTab) && diskContent !== currentTab.content) {
+        if (diskContent === currentTab.savedContent) {
+          // ファイルは既知の保存内容のまま (自分の保存のecho等)。競合ではない。
+          continue;
+        }
+
+        enqueueExternalFileConflict(relativePath, currentTab.name);
+        continue;
+      }
+
+      applyDiskDocumentToMarkdownTab(document, { force: false });
+    }
+
+    if (nonMarkdownReloadTargets.length > 0) {
+      await reloadWorkspaceTabsFromDisk(nonMarkdownReloadTargets);
+    }
+  };
+
+  const resolveExternalFileConflict = async (
+    resolution: "loadFile" | "keepEditor"
+  ): Promise<void> => {
+    const conflict = externalFileConflict;
+
+    if (!conflict || externalFileConflictPending) {
+      return;
+    }
+
+    setExternalFileConflictPending(true);
+
+    try {
+      if (resolution === "keepEditor") {
+        await saveNote(conflict.relativePath);
+      } else {
+        const document = await window.integralNotes.readWorkspaceFile(conflict.relativePath);
+
+        if (document.kind === "markdown") {
+          applyDiskDocumentToMarkdownTab(document, { force: true });
+          setStatusMessage(`${document.name} をファイルの内容で再読込しました`);
+        }
+      }
+    } catch (error) {
+      setStatusMessage(toErrorMessage(error));
+    } finally {
+      setExternalFileConflictPending(false);
+      advanceExternalFileConflictQueue();
+    }
   };
 
   const saveNote = async (relativePath: string, contentOverride?: string): Promise<void> => {
@@ -3907,8 +4036,9 @@ export function App(): JSX.Element {
         onPluginRuntimeChanged: synchronizePluginRuntime,
         onRefreshWorkspace: refreshWorkspace,
         onSetStatusMessage: setStatusMessage,
-        onWorkspaceFilesUpdated: (relativePaths, statusMessage) => {
-          void reloadWorkspaceTabsFromDisk(relativePaths);
+        onWorkspaceFilesUpdated: (_relativePaths, statusMessage) => {
+          // AI tool によるファイル更新は描画に直接干渉しない。
+          // 開いているタブへの反映はファイル変更検知 (onWorkspaceFilesChangedOnDisk) に任せる。
           if (statusMessage) {
             setStatusMessage(statusMessage);
           }
@@ -4972,6 +5102,45 @@ export function App(): JSX.Element {
           requireInput={false}
           title="管理対象の削除確認"
         />
+      ) : null}
+
+      {externalFileConflict ? (
+        <div className="dialog-backdrop">
+          <div className="dialog-card">
+            <div className="dialog-card__header">
+              <p className="dialog-card__eyebrow">Workspace Action</p>
+              <h2>ファイルが外部で変更されました</h2>
+              <p>
+                {`「${externalFileConflict.name}」がエディタの外 (AI Agent や git など) で変更されましたが、このタブには未保存の編集があります。ファイルの内容を読み込むと、未保存の編集は破棄されます。`}
+              </p>
+            </div>
+            <div className="dialog-card__body">
+              <div className="dialog-actions">
+                <button
+                  className="button button--ghost"
+                  disabled={externalFileConflictPending}
+                  onClick={() => {
+                    void resolveExternalFileConflict("keepEditor");
+                  }}
+                  type="button"
+                >
+                  編集中の内容で上書き保存
+                </button>
+                <button
+                  autoFocus
+                  className="button button--danger"
+                  disabled={externalFileConflictPending}
+                  onClick={() => {
+                    void resolveExternalFileConflict("loadFile");
+                  }}
+                  type="button"
+                >
+                  {externalFileConflictPending ? "処理中..." : "ファイルの内容を読み込む"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {deleteDialog ? (

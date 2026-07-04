@@ -339,6 +339,11 @@ export interface RendererLogRequest {
   source: string;
 }
 
+export interface WorkspaceFilesChangedOnDiskEvent {
+  hasStructuralChange: boolean;
+  relativePaths: string[];
+}
+
 export interface IntegralNotesApi {
   logRendererEvent: (request: RendererLogRequest) => Promise<void>;
   confirmDiscardUnsavedChanges: (request: ConfirmDiscardUnsavedChangesRequest) => Promise<boolean>;
@@ -485,6 +490,9 @@ export interface IntegralNotesApi {
     handler: (event: AiHostCommandWorkspaceSyncedEvent) => void
   ) => () => void;
   onAiChatStreamEvent: (handler: (event: AiChatStreamEvent) => void) => () => void;
+  onWorkspaceFilesChangedOnDisk: (
+    handler: (event: WorkspaceFilesChangedOnDiskEvent) => void
+  ) => () => void;
 }
 
 

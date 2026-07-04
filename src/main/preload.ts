@@ -191,6 +191,16 @@ const api: IntegralNotesApi = {
     return () => {
       ipcRenderer.removeListener("ai-chat:streamEvent", listener);
     };
+  },
+  onWorkspaceFilesChangedOnDisk: (handler) => {
+    const listener = (_event: IpcRendererEvent, event: Parameters<typeof handler>[0]) => {
+      handler(event);
+    };
+
+    ipcRenderer.on("workspace:filesChangedOnDisk", listener);
+    return () => {
+      ipcRenderer.removeListener("workspace:filesChangedOnDisk", listener);
+    };
   }
 };
 

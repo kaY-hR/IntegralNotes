@@ -90,6 +90,7 @@ import {
 import { RelationGraphService } from "./relationGraphService";
 import { WorkspaceVisualRenderService } from "./workspaceVisualRenderService";
 import { WorkspaceService } from "./workspaceService";
+import { WorkspaceFileWatcher } from "./workspaceFileWatcher";
 
 const execFileAsync = promisify(execFile);
 const APP_NAME = "IntegralNotes";
@@ -599,6 +600,13 @@ const workspaceService = new WorkspaceService({
   initialRootPath: resolveInitialWorkspacePath(),
   stateFilePath: path.join(app.getPath("userData"), "workspace-state.json")
 });
+const workspaceFileWatcher = new WorkspaceFileWatcher((event) => {
+  if (!mainWindow) {
+    return;
+  }
+
+  sendToWebContents(mainWindow.webContents, "workspace:filesChangedOnDisk", event);
+});
 const appSettingsService = new AppSettingsService(
   path.join(app.getPath("userData"), "app-settings.json")
 );
@@ -860,6 +868,7 @@ function registerIpcHandlers(): void {
     }
 
     const snapshot = await workspaceService.setRootPath(result.filePaths[0]);
+    workspaceFileWatcher.start(workspaceService.currentRootPath);
     await getIntegralWorkspaceService().synchronizeManagedDataMetadata();
     await getRelationGraphService().synchronize();
     mainWindow.setTitle(formatWindowTitle(snapshot));
@@ -1521,6 +1530,7 @@ if (!hasSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     await workspaceService.initialize();
+    workspaceFileWatcher.start(workspaceService.currentRootPath);
     pluginRegistry = new PluginRegistry({
       installRootPath: resolveInstalledPluginRootPath(app.getPath("userData")),
       packageRootPath: getIntegralPackageRootPath()
