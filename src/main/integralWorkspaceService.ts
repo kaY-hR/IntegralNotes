@@ -16,18 +16,18 @@ import type {
   IntegralBlockDocument,
   IntegralBlockTypeDefinition,
   IntegralDatasetInspection,
+  IntegralBlockRunRecord,
   IntegralDatasetSummary,
   IntegralManagedFileSummary,
   IntegralManagedDataTrackingIssue,
   IntegralRenderableFile,
+  ListIntegralNoteRunsRequest,
+  ListIntegralNoteRunsResult,
   ResolveIntegralManagedDataTrackingIssueRequest,
   IntegralParamsSchema,
-  IntegralSlotDefinition,
-  UndoIntegralBlockRequest,
-  UndoIntegralBlockResult
+  IntegralSlotDefinition
 } from "../shared/integral";
 import {
-  createDefaultIntegralOutputPathWithRandomSuffix,
   getIntegralSlotPrimaryExtension,
   isIntegralBundleExtension,
   normalizeIntegralParams,
@@ -41,14 +41,10 @@ import {
   type PluginViewerDataEncoding
 } from "../shared/plugins";
 import {
-  removeWorkspaceMarkdownReferences,
   resolveWorkspaceMarkdownTarget,
   toCanonicalWorkspaceTarget
 } from "../shared/workspaceLinks";
-import {
-  toAnalysisResultDirectoryRelativePath,
-  toDataRegistrationDirectoryRelativePath
-} from "../shared/appSettings";
+import { toDataRegistrationDirectoryRelativePath } from "../shared/appSettings";
 import type {
   WorkspaceDatasetManifestMember,
   WorkspaceFileDocument
@@ -56,10 +52,6 @@ import type {
 import type { AppSettingsService } from "./appSettingsService";
 import { PluginRegistry } from "./pluginRegistry";
 import { WorkspaceService, type WorkspaceMutation } from "./workspaceService";
-import {
-  serializeFrontmatterDocument,
-  splitFrontmatterBlock
-} from "./frontmatter";
 import {
   expandPathTokens,
   getGlobalAnalysisScriptRootPaths,
@@ -72,12 +64,15 @@ import { runShimadzuLcMeasurement } from "./shimadzuLcSyncService";
 const execFileAsync = promisify(execFile);
 
 const DATASET_JSON_EXTENSION = ".idts";
-const STORE_DIRECTORY = ".store";
-const STORE_METADATA_DIRECTORY = ".integral";
-const STORE_RUNTIME_DIRECTORY = "runtime";
+const STORE_DIRECTORY = ".storage";
+const STORE_METADATA_DIRECTORY = "registry";
+const STORAGE_NOTES_DIRECTORY = "notes";
+const STORAGE_CACHE_DIRECTORY = "cache";
+const NOTE_RUNS_DIRECTORY = "runs";
+const RUN_RECORD_FILENAME = "run.json";
+const UNASSIGNED_NOTE_FOLDER_ID = "_unassigned";
 const DATASET_STAGING_DIRECTORY = "materialized-datasets";
-const INTEGRAL_BLOCK_LOG_DIRECTORY = "integral-block-logs";
-const INTEGRAL_BLOCK_LOG_DATATYPE = "integral-notes/python-execution-log";
+const RUN_EXECUTION_LOG_FILENAME = "execution.log";
 const PYTHON_SDK_WORKSPACE_SYSTEM_DIRECTORY = ".integral-sdk";
 const PYTHON_SDK_WORKSPACE_IMPORT_ROOT_DIRECTORY = `${PYTHON_SDK_WORKSPACE_SYSTEM_DIRECTORY}/python`;
 const PYTHON_SDK_WORKSPACE_PACKAGE_DIRECTORY = `${PYTHON_SDK_WORKSPACE_IMPORT_ROOT_DIRECTORY}/integral`;
@@ -126,7 +121,7 @@ const AUTO_REGISTER_EXCLUDED_DIRECTORY_NAMES = new Set([
   ".inline-action",
   ".next",
   ".packages",
-  ".store",
+  ".storage",
   ".turbo",
   ".vscode",
   "coverage",
@@ -134,17 +129,6 @@ const AUTO_REGISTER_EXCLUDED_DIRECTORY_NAMES = new Set([
   "node_modules",
   "out"
 ]);
-const REFERENCE_CLEANUP_EXCLUDED_DIRECTORY_NAMES = new Set([
-  ".git",
-  ".integral-sdk",
-  ".next",
-  ".turbo",
-  "coverage",
-  "dist",
-  "node_modules",
-  "out"
-]);
-
 type ManagedDataVisibility = "hidden" | "visible";
 type ManagedDataProvenance = "derived" | "source";
 type ManagedFileRepresentation = "directory" | "file";
@@ -765,11 +749,7 @@ export class IntegralWorkspaceService {
       );
     }
 
-    const normalizedBlock = normalizeBlockDocument(
-      executableBlock,
-      definition,
-      await this.resolveAnalysisResultDirectory()
-    );
+    const normalizedBlock = normalizeBlockDocument(executableBlock, definition);
     const resolvedBlock = await this.resolveBlockInputReferences(normalizedBlock, definition);
 
     if (definition.executionMode === "display") {
@@ -777,13 +757,12 @@ export class IntegralWorkspaceService {
 
       return {
         block: normalizedBlock,
-        createdDatasets: [],
         finishedAt: now,
         logLines: [],
+        run: null,
         startedAt: now,
         status: "success",
         summary: "表示 block は実行不要です。",
-        updatedReferenceFiles: [],
         workNoteMarkdownToAppend: null
       };
     }
@@ -803,64 +782,6 @@ export class IntegralWorkspaceService {
       definition,
       request.sourceNotePath ?? null
     );
-  }
-
-  async undoBlock(request: UndoIntegralBlockRequest): Promise<UndoIntegralBlockResult> {
-    await this.ensureIntegralWorkspaceReady();
-
-    const blockId = request.block.id?.trim() ?? "";
-
-    if (blockId.length === 0) {
-      throw new Error("Undo 対象の block ID が見つかりません。");
-    }
-
-    const metadataList = await this.readManagedDataMetadataList();
-    const outputReferenceKeys = collectGeneratedOutputReferenceMatchKeys(
-      Object.values(request.block.outputs)
-    );
-    const outputMetadata = metadataList.filter((metadata) => {
-      if (metadata.createdByBlockId !== blockId) {
-        return false;
-      }
-
-      return doesGeneratedOutputReferenceMatchMetadata(metadata, outputReferenceKeys);
-    });
-
-    if (outputMetadata.length === 0) {
-      return {
-        deletedRelativePaths: [],
-        removedReferencePaths: [],
-        updatedReferenceFiles: []
-      };
-    }
-
-    const referencePaths = collectGeneratedOutputReferencePaths(outputMetadata);
-    const deletionTargets = await this.collectGeneratedOutputDeletionTargets(outputMetadata);
-    const deletedRelativePaths: string[] = [];
-
-    if (deletionTargets.length > 0) {
-      const deleteResult = await this.workspaceService.deleteEntries({
-        targetPaths: deletionTargets
-      });
-      deletedRelativePaths.push(...deleteResult.deletedRelativePaths);
-    }
-
-    for (const metadata of outputMetadata) {
-      if (await this.hasManagedDataMetadata(metadata)) {
-        await this.removeManagedDataMetadata(metadata, {
-          syncManagedDataNotes: false
-        });
-      }
-    }
-
-    await this.workspaceService.syncManagedDataNotes();
-    const updatedReferenceFiles = await this.removeGeneratedOutputReferences(referencePaths);
-
-    return {
-      deletedRelativePaths,
-      removedReferencePaths: referencePaths,
-      updatedReferenceFiles
-    };
   }
 
   private getRootPath(): string {
@@ -898,14 +819,135 @@ export class IntegralWorkspaceService {
 
   private resolveDatasetStagingRootPath(datasetId: string): string {
     return this.resolveWorkspacePath(
-      `${STORE_DIRECTORY}/${STORE_METADATA_DIRECTORY}/${DATASET_STAGING_DIRECTORY}/${datasetId}`
+      `${STORE_DIRECTORY}/${STORAGE_CACHE_DIRECTORY}/${DATASET_STAGING_DIRECTORY}/${datasetId}`
     );
   }
 
-  private resolvePythonRuntimeRootPath(blockId: string): string {
-    return this.resolveWorkspacePath(
-      `${STORE_DIRECTORY}/${STORE_METADATA_DIRECTORY}/${STORE_RUNTIME_DIRECTORY}/${blockId}`
+  private resolveNoteFolderRelativePath(noteId: string): string {
+    return `${STORE_DIRECTORY}/${STORAGE_NOTES_DIRECTORY}/${noteId}`;
+  }
+
+  private async resolveNoteFolderForNotePath(
+    sourceNotePath: string | null
+  ): Promise<{ noteFolderRelativePath: string; noteId: string }> {
+    const normalizedNotePath = sourceNotePath
+      ? normalizeRelativePath(resolveWorkspaceMarkdownTarget(sourceNotePath) ?? sourceNotePath)
+      : "";
+
+    if (normalizedNotePath.length === 0) {
+      return {
+        noteFolderRelativePath: this.resolveNoteFolderRelativePath(UNASSIGNED_NOTE_FOLDER_ID),
+        noteId: UNASSIGNED_NOTE_FOLDER_ID
+      };
+    }
+
+    let metadata = await this.findManagedFileMetadataByPath(normalizedNotePath);
+
+    if (!metadata) {
+      metadata = await this.registerManagedFilePath(this.resolveWorkspacePath(normalizedNotePath), {
+        syncManagedDataNotes: false
+      });
+    }
+
+    return {
+      noteFolderRelativePath: this.resolveNoteFolderRelativePath(metadata.id),
+      noteId: metadata.id
+    };
+  }
+
+  async resolveNoteFolderPathForNote(notePath: string): Promise<string> {
+    await this.workspaceService.ensureWorkspaceReady();
+    const { noteFolderRelativePath } = await this.resolveNoteFolderForNotePath(notePath);
+    return noteFolderRelativePath;
+  }
+  private async allocateNoteRun(noteFolderRelativePath: string): Promise<{
+    runDirectoryAbsolutePath: string;
+    runDirectoryRelativePath: string;
+    runId: string;
+  }> {
+    const runsRelativePath = `${noteFolderRelativePath}/${NOTE_RUNS_DIRECTORY}`;
+    const runsAbsolutePath = this.resolveWorkspacePath(runsRelativePath);
+    await fs.mkdir(runsAbsolutePath, { recursive: true });
+
+    const entries = await fs.readdir(runsAbsolutePath, { withFileTypes: true }).catch(() => []);
+    let maxSequence = 0;
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+
+      const match = /^(\d{4,})$/u.exec(entry.name);
+
+      if (match) {
+        maxSequence = Math.max(maxSequence, Number.parseInt(match[1] ?? "0", 10));
+      }
+    }
+
+    const runId = `${maxSequence + 1}`.padStart(4, "0");
+    const runDirectoryRelativePath = `${runsRelativePath}/${runId}`;
+    const runDirectoryAbsolutePath = this.resolveWorkspacePath(runDirectoryRelativePath);
+    await fs.mkdir(runDirectoryAbsolutePath);
+
+    return { runDirectoryAbsolutePath, runDirectoryRelativePath, runId };
+  }
+
+  private async writeNoteRunRecord(
+    runDirectoryAbsolutePath: string,
+    record: IntegralBlockRunRecord
+  ): Promise<void> {
+    await fs.writeFile(
+      path.join(runDirectoryAbsolutePath, RUN_RECORD_FILENAME),
+      JSON.stringify(record, null, 2),
+      "utf8"
     );
+  }
+
+  async listNoteRuns(request: ListIntegralNoteRunsRequest): Promise<ListIntegralNoteRunsResult> {
+    await this.workspaceService.ensureWorkspaceReady();
+
+    const normalizedNotePath = normalizeRelativePath(
+      resolveWorkspaceMarkdownTarget(request.notePath) ?? request.notePath
+    );
+
+    if (normalizedNotePath.length === 0) {
+      return { runs: [] };
+    }
+
+    const metadata = await this.findManagedFileMetadataByPath(normalizedNotePath);
+
+    if (!metadata) {
+      return { runs: [] };
+    }
+
+    const runsAbsolutePath = this.resolveWorkspacePath(
+      `${this.resolveNoteFolderRelativePath(metadata.id)}/${NOTE_RUNS_DIRECTORY}`
+    );
+    const entries = await fs.readdir(runsAbsolutePath, { withFileTypes: true }).catch(() => null);
+
+    if (!entries) {
+      return { runs: [] };
+    }
+
+    const runs: IntegralBlockRunRecord[] = [];
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+
+      const rawRecord = await readJsonFile<unknown>(
+        path.join(runsAbsolutePath, entry.name, RUN_RECORD_FILENAME)
+      );
+      const record = normalizeIntegralBlockRunRecord(rawRecord);
+
+      if (record) {
+        runs.push(record);
+      }
+    }
+
+    runs.sort((a, b) => a.runId.localeCompare(b.runId));
+    return { runs };
   }
 
   private resolveWorkspacePythonSdkPackagePath(): string {
@@ -991,32 +1033,20 @@ export class IntegralWorkspaceService {
       throw new Error(`Python file が見つかりません: ${callable.scriptPath}`);
     }
 
-    const executionBlockId = sourceBlock.id ?? resolvedBlock.id ?? createOpaqueId("BLK");
-    const runtimeRootPath = this.resolvePythonRuntimeRootPath(executionBlockId);
-    await resetDirectory(runtimeRootPath);
-    const outputDatasetMap = new Map<string, IntegralDatasetSummary>();
-    const outputDatasetPlanMap = new Map<
-      string,
-      {
-        createdAt: string;
-        dataPath: string;
-        datatype: string | null;
-        datasetId: string;
-        manifestPath: string;
-        name: string;
-        noteTargetId?: string;
-      }
-    >();
-    const outputManagedFilePlanMap = new Map<
-      string,
-      {
-        datatype: string | null;
-        displayName: string;
-        noteTargetId?: string;
-        relativePath: string;
-      }
-    >();
+    const executionBlockId = (sourceBlock.id ?? resolvedBlock.id ?? "").trim() || "B0";
+    const { noteFolderRelativePath } = await this.resolveNoteFolderForNotePath(sourceNotePath);
+    const { runDirectoryAbsolutePath, runDirectoryRelativePath, runId } =
+      await this.allocateNoteRun(noteFolderRelativePath);
+
+    await fs
+      .copyFile(
+        callableAbsolutePath,
+        path.join(runDirectoryAbsolutePath, path.basename(callableAbsolutePath))
+      )
+      .catch(() => {});
+
     const outputMarkdownTargetMap = new Map<string, string>();
+    const outputRelativePathMap = new Map<string, string>();
     const outputPaths: Record<string, string | null> = {};
     const inputPaths: Record<string, string | null> = {};
 
@@ -1034,66 +1064,26 @@ export class IntegralWorkspaceService {
     for (const outputSlot of definition.outputSlots) {
       const outputExtension =
         getIntegralSlotPrimaryExtension(outputSlot, DATASET_JSON_EXTENSION) ?? DATASET_JSON_EXTENSION;
-      const createdAt = new Date();
-      const plannedOutputPath = await this.resolvePlannedOutputPath(
-        resolvedBlock.outputs[outputSlot.name] ?? null,
-        outputSlot,
-        definition.title
-      );
+      const outputStem = sanitizeFileStem(outputSlot.name) || "output";
 
       if (isIntegralBundleExtension(outputExtension)) {
-        const nextDatasetId = createOpaqueId("DTS");
-        const datasetName = resolveOutputDisplayName(plannedOutputPath, outputSlot.name);
-        const datasetDataPath = plannedOutputPath;
-        const datasetManifestPath = createDatasetManifestPathInDirectory(
-          datasetDataPath,
-          datasetName,
-          nextDatasetId
+        const outputRelativePath = `${runDirectoryRelativePath}/${outputStem}`;
+        const outputAbsolutePath = this.resolveWorkspacePath(outputRelativePath);
+        await fs.mkdir(outputAbsolutePath, { recursive: true });
+        outputPaths[outputSlot.name] = outputAbsolutePath;
+        outputRelativePathMap.set(outputSlot.name, outputRelativePath);
+        outputMarkdownTargetMap.set(
+          outputSlot.name,
+          toCanonicalWorkspaceTarget(outputRelativePath)
         );
-        const datasetAbsolutePath = this.resolveWorkspacePath(datasetDataPath);
-        const datasetManifestAbsolutePath = this.resolveWorkspacePath(datasetManifestPath);
-
-        if (await pathExists(datasetManifestAbsolutePath)) {
-          throw new Error(
-            `output folder 内の dataset manifest は既に存在します。削除するか別の folder を指定してください: ${datasetManifestPath}`
-          );
-        }
-
-        await this.ensureOutputDatasetDirectory(datasetAbsolutePath, datasetDataPath);
-        outputDatasetPlanMap.set(outputSlot.name, {
-          createdAt: createdAt.toISOString(),
-          dataPath: datasetDataPath,
-          datatype: outputSlot.datatype?.trim() || null,
-          datasetId: nextDatasetId,
-          manifestPath: datasetManifestPath,
-          name: datasetName,
-          noteTargetId:
-            (await this.resolveOutputSlotSharedNoteTargetId(outputSlot, resolvedBlock.inputs)) ??
-            undefined
-        });
-        outputMarkdownTargetMap.set(outputSlot.name, toCanonicalWorkspaceTarget(datasetManifestPath));
-        outputPaths[outputSlot.name] = datasetAbsolutePath;
         continue;
       }
 
-      const outputRelativePath = plannedOutputPath;
+      const outputRelativePath = `${runDirectoryRelativePath}/${outputStem}${outputExtension}`;
       const outputAbsolutePath = this.resolveWorkspacePath(outputRelativePath);
-
-      if (await pathExists(outputAbsolutePath)) {
-        throw new Error(`output path は既に存在します。削除するか別の path を指定してください: ${outputRelativePath}`);
-      }
-
-      await fs.mkdir(path.dirname(outputAbsolutePath), { recursive: true });
       outputPaths[outputSlot.name] = outputAbsolutePath;
+      outputRelativePathMap.set(outputSlot.name, outputRelativePath);
       outputMarkdownTargetMap.set(outputSlot.name, toCanonicalWorkspaceTarget(outputRelativePath));
-      outputManagedFilePlanMap.set(outputSlot.name, {
-        datatype: outputSlot.datatype?.trim() || null,
-        displayName: resolveOutputDisplayName(outputRelativePath, outputSlot.name),
-        noteTargetId:
-          (await this.resolveOutputSlotSharedNoteTargetId(outputSlot, resolvedBlock.inputs)) ??
-          undefined,
-        relativePath: outputRelativePath
-      });
     }
 
     const startedAt = new Date().toISOString();
@@ -1104,7 +1094,7 @@ export class IntegralWorkspaceService {
     };
 
     await fs.writeFile(
-      path.join(runtimeRootPath, "analysis-args.json"),
+      path.join(runDirectoryAbsolutePath, "analysis-args.json"),
       JSON.stringify(analysisArgs, null, 2),
       "utf8"
     );
@@ -1121,7 +1111,7 @@ export class IntegralWorkspaceService {
           PYTHON_CALLABLE_RUNNER,
           callableAbsolutePath,
           callable.functionName,
-          path.join(runtimeRootPath, "analysis-args.json"),
+          path.join(runDirectoryAbsolutePath, "analysis-args.json"),
           this.resolveWorkspacePythonSdkImportRootPath()
         ],
         {
@@ -1145,24 +1135,36 @@ export class IntegralWorkspaceService {
         .filter(Boolean)
         .join("\n");
 
-      await this.writePythonExecutionLogs(runtimeRootPath, stdout, stderr);
-      await this.refreshOutputDatasetMetadata(outputDatasetMap);
-      await this.refreshOutputManagedFileMetadata(
-        outputManagedFilePlanMap,
-        executionBlockId,
-        { allowMissingOutputs: true }
+      await this.writePythonExecutionLogs(runDirectoryAbsolutePath, stdout, stderr);
+      const executionLogMarkdownTarget = await this.writeRunExecutionLog(
+        runDirectoryAbsolutePath,
+        runDirectoryRelativePath,
+        {
+          definitionTitle: definition.title,
+          errorMessage,
+          finishedAt,
+          startedAt,
+          status: "error",
+          stderr,
+          stdout
+        }
       );
-      const executionLogMarkdownTarget = await this.writeVisiblePythonExecutionLog({
+      const summary = executionLogMarkdownTarget
+        ? `${definition.title} の実行に失敗しました。ログを保存しました。`
+        : `${definition.title} の実行に失敗しました。`;
+      const run = await this.finalizeNoteRunRecord({
         blockId: executionBlockId,
-        definitionTitle: definition.title,
-        errorMessage,
+        definition,
         finishedAt,
+        outputRelativePathMap,
+        resolvedBlock,
+        runDirectoryAbsolutePath,
+        runDirectoryRelativePath,
+        runId,
         startedAt,
         status: "error",
-        stderr,
-        stdout
+        summary
       });
-      await this.workspaceService.syncManagedDataNotes();
 
       return {
         block: {
@@ -1172,86 +1174,54 @@ export class IntegralWorkspaceService {
             ...resolvedBlock.inputs
           }
         },
-        createdDatasets: [],
         executionLogMarkdownTarget,
         finishedAt,
         logLines: [],
+        run,
         startedAt,
         status: "error",
-        summary: executionLogMarkdownTarget
-          ? `${definition.title} の実行に失敗しました。ログを保存しました。`
-          : `${definition.title} の実行に失敗しました。`,
-        updatedReferenceFiles: [],
+        summary,
         workNoteMarkdownToAppend: null
       };
     }
 
-    await this.writePythonExecutionLogs(runtimeRootPath, stdout, stderr);
-    const createdOutputDatasetMap = await this.createOutputDatasetsFromPlans(
-      outputDatasetPlanMap,
-      sourceBlock.id ?? resolvedBlock.id ?? null
-    );
-    for (const [slotName, dataset] of createdOutputDatasetMap) {
-      outputDatasetMap.set(slotName, dataset);
-    }
-    const createdManagedFileMap = await this.refreshOutputManagedFileMetadata(
-      outputManagedFilePlanMap,
-      sourceBlock.id ?? resolvedBlock.id ?? null
-    );
-    await this.workspaceService.syncManagedDataNotes();
-
+    await this.writePythonExecutionLogs(runDirectoryAbsolutePath, stdout, stderr);
     const finishedAt = new Date().toISOString();
-    const createdDatasets = (
-      await Promise.all(
-        definition.outputSlots.map(async (slot) => {
-          const datasetId = outputDatasetMap.get(slot.name)?.datasetId;
-          return datasetId ? this.readDatasetSummary(datasetId).catch(() => null) : null;
-        })
-      )
-    ).filter((dataset): dataset is IntegralDatasetSummary => dataset !== null);
-    const outputReferences = Object.fromEntries(
-      definition.outputSlots.map((slot) => {
-        const datasetId = outputDatasetMap.get(slot.name)?.datasetId ?? null;
-        const managedFileId = createdManagedFileMap.get(slot.name)?.id ?? null;
-        return [
-          slot.name,
-          datasetId ?? managedFileId ?? null
-        ];
-      })
+    const executionLogMarkdownTarget = await this.writeRunExecutionLog(
+      runDirectoryAbsolutePath,
+      runDirectoryRelativePath,
+      {
+        definitionTitle: definition.title,
+        finishedAt,
+        startedAt,
+        status: "success",
+        stderr,
+        stdout
+      }
     );
-    const executionLogMarkdownTarget = await this.writeVisiblePythonExecutionLog({
+    const summary = executionLogMarkdownTarget
+      ? `${definition.title} を実行しました。ログを保存しました。`
+      : `${definition.title} を実行しました。`;
+    const run = await this.finalizeNoteRunRecord({
       blockId: executionBlockId,
-      definitionTitle: definition.title,
+      definition,
       finishedAt,
+      outputRelativePathMap,
+      resolvedBlock,
+      runDirectoryAbsolutePath,
+      runDirectoryRelativePath,
+      runId,
       startedAt,
       status: "success",
-      stderr,
-      stdout
+      summary
     });
     const workNoteMarkdownToAppend = buildWorkNoteProjectionMarkdown(
       definition.outputSlots.flatMap((slot) =>
-        slot.autoInsertToWorkNote && outputMarkdownTargetMap.get(slot.name)
+        slot.autoInsertToWorkNote && run.outputs[slot.name] && outputMarkdownTargetMap.get(slot.name)
           ? [outputMarkdownTargetMap.get(slot.name)].filter((value): value is string => value !== undefined)
           : []
       )
     );
-
-    const updatedReferenceFiles =
-      sourceNotePath && sourceBlock.id
-        ? await this.appendProjectedOutputsToDataNotes(
-            sourceNotePath,
-            sourceBlock.id,
-            definition.outputSlots,
-            resolvedBlock.inputs,
-            Object.fromEntries(
-              definition.outputSlots.map((slot) => [
-                slot.name,
-                outputMarkdownTargetMap.get(slot.name) ?? null
-              ])
-            )
-          )
-        : [];
-    await this.workspaceService.syncManagedDataNotes();
 
     return {
       block: {
@@ -1259,22 +1229,15 @@ export class IntegralWorkspaceService {
         inputs: {
           ...sourceBlock.inputs,
           ...resolvedBlock.inputs
-        },
-        outputs: {
-          ...sourceBlock.outputs,
-          ...outputReferences
         }
       },
-      createdDatasets,
       executionLogMarkdownTarget,
       finishedAt,
       logLines: [],
+      run,
       startedAt,
       status: "success",
-      summary: executionLogMarkdownTarget
-        ? `${definition.title} を実行しました。ログを保存しました。`
-        : `${definition.title} を実行しました。`,
-      updatedReferenceFiles,
+      summary,
       workNoteMarkdownToAppend
     };
   }
@@ -1305,6 +1268,13 @@ export class IntegralWorkspaceService {
 
       if (workspacePath.length === 0 || (await this.resolveIfExists(workspacePath)) === null) {
         throw new Error(`input path が見つかりません: ${inputReference}`);
+      }
+
+      const scratchRelativePath = resolveNoteScratchRelativePath(workspacePath);
+
+      if (scratchRelativePath) {
+        resolvedInputs[inputSlot.name] = scratchRelativePath;
+        continue;
       }
 
       const managedData = await this.findManagedDataMetadataByPath(workspacePath);
@@ -1395,13 +1365,12 @@ export class IntegralWorkspaceService {
 
     return {
       block: resolvedBlock,
-      createdDatasets: [],
       finishedAt: result.finishedAt,
       logLines: result.logLines,
+      run: null,
       startedAt: result.startedAt,
       status: "success",
       summary: result.summary,
-      updatedReferenceFiles: [],
       workNoteMarkdownToAppend: null
     };
   }
@@ -1427,48 +1396,17 @@ export class IntegralWorkspaceService {
       throw new Error("shimadzu-lc output は .idts dataset として定義してください。");
     }
 
-    const executionBlockId = resolvedBlock.id ?? sourceBlock.id ?? createOpaqueId("BLK");
-    const plannedOutputPath = await this.resolvePlannedOutputPath(
-      resolvedBlock.outputs[outputSlot.name] ?? null,
-      outputSlot,
-      definition.title
-    );
-    const nextDatasetId = createOpaqueId("DTS");
-    const datasetName = resolveOutputDisplayName(plannedOutputPath, outputSlot.name);
-    const datasetManifestPath = createDatasetManifestPathInDirectory(
-      plannedOutputPath,
-      datasetName,
-      nextDatasetId
-    );
-    const datasetAbsolutePath = this.resolveWorkspacePath(plannedOutputPath);
-    const datasetManifestAbsolutePath = this.resolveWorkspacePath(datasetManifestPath);
-
-    if (await pathExists(datasetManifestAbsolutePath)) {
-      throw new Error(
-        `output folder 内の dataset manifest は既に存在します。削除するか別の folder を指定してください: ${datasetManifestPath}`
-      );
-    }
-
-    await this.ensureOutputDatasetDirectory(datasetAbsolutePath, plannedOutputPath);
-
-    const outputDatasetPlanMap = new Map([
-      [
-        outputSlot.name,
-        {
-          createdAt: new Date().toISOString(),
-          dataPath: plannedOutputPath,
-          datatype: outputSlot.datatype?.trim() || null,
-          datasetId: nextDatasetId,
-          manifestPath: datasetManifestPath,
-          name: datasetName,
-          noteTargetId:
-            (await this.resolveOutputSlotSharedNoteTargetId(outputSlot, resolvedBlock.inputs)) ??
-            undefined
-        }
-      ]
-    ]);
+    const executionBlockId = (resolvedBlock.id ?? sourceBlock.id ?? "").trim() || "B0";
+    const { noteFolderRelativePath } = await this.resolveNoteFolderForNotePath(sourceNotePath);
+    const { runDirectoryAbsolutePath, runDirectoryRelativePath, runId } =
+      await this.allocateNoteRun(noteFolderRelativePath);
+    const outputStem = sanitizeFileStem(outputSlot.name) || "output";
+    const outputRelativePath = `${runDirectoryRelativePath}/${outputStem}`;
+    const datasetAbsolutePath = this.resolveWorkspacePath(outputRelativePath);
+    await fs.mkdir(datasetAbsolutePath, { recursive: true });
+    const outputRelativePathMap = new Map([[outputSlot.name, outputRelativePath]]);
     const reportMarkdownTarget = toCanonicalWorkspaceTarget(
-      `${plannedOutputPath}/${SHIMADZU_REPORT_FILENAME}`
+      `${outputRelativePath}/${SHIMADZU_REPORT_FILENAME}`
     );
     const startedAt = new Date().toISOString();
     const methodSlot = definition.inputSlots.find((slot) => slot.name === "method") ?? null;
@@ -1490,33 +1428,24 @@ export class IntegralWorkspaceService {
         params: isJsonRecord(resolvedBlock.params) ? resolvedBlock.params : {},
         pluginRootPath
       });
-      const createdOutputDatasetMap = await this.createOutputDatasetsFromPlans(
-        outputDatasetPlanMap,
-        executionBlockId
-      );
-      const createdDataset = createdOutputDatasetMap.get(outputSlot.name) ?? null;
-      await this.workspaceService.syncManagedDataNotes();
-
-      const outputReferences = {
-        ...sourceBlock.outputs,
-        [outputSlot.name]: createdDataset?.datasetId ?? nextDatasetId
-      };
+      const finishedAt = new Date().toISOString();
+      const summary = `${definition.title} を実行しました。HTML レポートを生成しました。`;
+      const run = await this.finalizeNoteRunRecord({
+        blockId: executionBlockId,
+        definition,
+        finishedAt,
+        outputRelativePathMap,
+        resolvedBlock,
+        runDirectoryAbsolutePath,
+        runDirectoryRelativePath,
+        runId,
+        startedAt,
+        status: "success",
+        summary
+      });
       const workNoteMarkdownToAppend = buildWorkNoteProjectionMarkdown(
         outputSlot.autoInsertToWorkNote ? [reportMarkdownTarget] : []
       );
-      const updatedReferenceFiles =
-        sourceNotePath && sourceBlock.id
-          ? await this.appendProjectedOutputsToDataNotes(
-              sourceNotePath,
-              sourceBlock.id,
-              definition.outputSlots,
-              resolvedBlock.inputs,
-              {
-                [outputSlot.name]: reportMarkdownTarget
-              }
-            )
-          : [];
-      const finishedAt = new Date().toISOString();
 
       return {
         block: {
@@ -1524,30 +1453,47 @@ export class IntegralWorkspaceService {
           inputs: {
             ...sourceBlock.inputs,
             ...resolvedBlock.inputs
-          },
-          outputs: outputReferences
+          }
         },
-        createdDatasets: createdDataset ? [createdDataset] : [],
         finishedAt,
         logLines: measurement.logLines,
+        run,
         startedAt,
         status: "success",
-        summary: `${definition.title} を実行しました。HTML レポートを生成しました。`,
-        updatedReferenceFiles,
+        summary,
         workNoteMarkdownToAppend
       };
     } catch (error) {
       const finishedAt = new Date().toISOString();
       const message = toErrorMessage(error);
-      const executionLogMarkdownTarget = await this.writeVisiblePythonExecutionLog({
+      const executionLogMarkdownTarget = await this.writeRunExecutionLog(
+        runDirectoryAbsolutePath,
+        runDirectoryRelativePath,
+        {
+          definitionTitle: definition.title,
+          errorMessage: message,
+          finishedAt,
+          startedAt,
+          status: "error",
+          stderr: message,
+          stdout: ""
+        }
+      );
+      const summary = executionLogMarkdownTarget
+        ? `${definition.title} の実行に失敗しました。ログを保存しました。`
+        : `${definition.title} の実行に失敗しました。`;
+      const run = await this.finalizeNoteRunRecord({
         blockId: executionBlockId,
-        definitionTitle: definition.title,
-        errorMessage: message,
+        definition,
         finishedAt,
+        outputRelativePathMap,
+        resolvedBlock,
+        runDirectoryAbsolutePath,
+        runDirectoryRelativePath,
+        runId,
         startedAt,
         status: "error",
-        stderr: message,
-        stdout: ""
+        summary
       });
 
       return {
@@ -1558,203 +1504,16 @@ export class IntegralWorkspaceService {
             ...resolvedBlock.inputs
           }
         },
-        createdDatasets: [],
         executionLogMarkdownTarget,
         finishedAt,
         logLines: [message],
+        run,
         startedAt,
         status: "error",
-        summary: executionLogMarkdownTarget
-          ? `${definition.title} の実行に失敗しました。ログを保存しました。`
-          : `${definition.title} の実行に失敗しました。`,
-        updatedReferenceFiles: [],
+        summary,
         workNoteMarkdownToAppend: null
       };
     }
-  }
-
-  private async appendProjectedOutputsToDataNotes(
-    sourceNotePath: string,
-    sourceBlockId: string,
-    outputSlots: readonly IntegralSlotDefinition[],
-    resolvedInputs: Readonly<Record<string, string | null>>,
-    outputReferences: Readonly<Record<string, string | null>>
-  ): Promise<string[]> {
-    const projectionTargets = new Map<string, Set<string>>();
-    const updatedReferenceFiles: string[] = [];
-
-    for (const outputSlot of outputSlots) {
-      const outputReference = outputReferences[outputSlot.name] ?? null;
-      const projectedInputSlots = this.resolveProjectedInputSlotNames(outputSlot);
-
-      if (!outputReference || projectedInputSlots.length === 0) {
-        continue;
-      }
-
-      for (const inputSlotName of projectedInputSlots) {
-        const inputReference = resolvedInputs[inputSlotName] ?? null;
-
-        if (!inputReference) {
-          continue;
-        }
-
-        const noteRelativePath =
-          await this.resolveProjectedManagedDataNoteRelativePath(inputReference);
-
-        if (!noteRelativePath) {
-          continue;
-        }
-
-        const projectedOutputs = projectionTargets.get(noteRelativePath) ?? new Set<string>();
-        projectedOutputs.add(outputReference);
-        projectionTargets.set(noteRelativePath, projectedOutputs);
-      }
-    }
-
-    for (const [noteRelativePath, projectedOutputs] of projectionTargets) {
-      const markdownToAppend = buildDataNoteProjectionMarkdown(
-        sourceNotePath,
-        sourceBlockId,
-        [...projectedOutputs]
-      );
-
-      if (!markdownToAppend) {
-        continue;
-      }
-
-      await this.appendMarkdownToNote(noteRelativePath, markdownToAppend);
-      updatedReferenceFiles.push(noteRelativePath);
-    }
-
-    return updatedReferenceFiles;
-  }
-
-  private resolveProjectedInputSlotNames(outputSlot: IntegralSlotDefinition): string[] {
-    if (outputSlot.embedToSharedNote !== true) {
-      return [];
-    }
-
-    const sharedTarget = outputSlot.shareNoteWithInput?.trim() ?? "";
-    return sharedTarget.length > 0 ? [sharedTarget] : [];
-  }
-
-  private async resolveProjectedManagedDataNoteRelativePath(reference: string): Promise<string | null> {
-    const metadata = await this.resolveManagedDataReferenceMetadata(reference);
-
-    if (metadata?.entityType === "dataset") {
-      return createManagedDataNoteRelativePath(
-        normalizeManagedDataNoteTargetId(metadata.noteTargetId, metadata.datasetId)
-      );
-    }
-
-    if (!metadata || !supportsManagedFileDataNote(metadata.path, metadata.representation)) {
-      return null;
-    }
-
-    return createManagedDataNoteRelativePath(
-      normalizeManagedDataNoteTargetId(metadata.noteTargetId, metadata.id)
-    );
-  }
-
-  private async resolveOutputSlotSharedNoteTargetId(
-    outputSlot: IntegralSlotDefinition,
-    resolvedInputs: Readonly<Record<string, string | null>>
-  ): Promise<string | null> {
-    const sharedInputSlotName = outputSlot.shareNoteWithInput?.trim() ?? "";
-
-    if (sharedInputSlotName.length === 0) {
-      return null;
-    }
-
-    const inputReference = resolvedInputs[sharedInputSlotName] ?? null;
-
-    if (!inputReference) {
-      return null;
-    }
-
-    const metadata = await this.resolveManagedDataReferenceMetadata(inputReference);
-
-    if (metadata?.entityType === "dataset") {
-      return normalizeManagedDataNoteTargetId(metadata.noteTargetId, metadata.datasetId);
-    }
-
-    if (!metadata) {
-      return null;
-    }
-
-    return normalizeManagedDataNoteTargetId(metadata.noteTargetId, metadata.id);
-  }
-
-  private async appendMarkdownToNote(relativePath: string, markdownToAppend: string): Promise<void> {
-    const note = await this.workspaceService.readNote(relativePath);
-    await this.workspaceService.saveNote(
-      relativePath,
-      appendMarkdownToNoteBody(note.content, markdownToAppend)
-    );
-  }
-
-  private async collectGeneratedOutputDeletionTargets(
-    metadataList: readonly ManagedDataMetadata[]
-  ): Promise<string[]> {
-    const candidates = metadataList.map((metadata) =>
-      metadata.entityType === "dataset"
-        ? normalizeRelativePath(metadata.dataPath ?? metadata.path)
-        : normalizeRelativePath(metadata.path)
-    );
-    const existingCandidates: string[] = [];
-
-    for (const candidate of collapseNestedRelativePaths(candidates)) {
-      if (await pathExists(this.resolveWorkspacePath(candidate))) {
-        existingCandidates.push(candidate);
-      }
-    }
-
-    return existingCandidates;
-  }
-
-  private async hasManagedDataMetadata(metadata: ManagedDataMetadata): Promise<boolean> {
-    return metadata.entityType === "dataset"
-      ? (await this.readDatasetMetadata(metadata.datasetId)) !== null
-      : (await this.readManagedFileMetadata(metadata.id)) !== null;
-  }
-
-  private async removeGeneratedOutputReferences(
-    referencePaths: readonly string[]
-  ): Promise<string[]> {
-    if (referencePaths.length === 0) {
-      return [];
-    }
-
-    const rootPath = this.getRootPath();
-    const markdownPaths = await collectMarkdownRelativePathsForReferenceCleanup(rootPath);
-    const updatedReferenceFiles: string[] = [];
-
-    for (const relativePath of markdownPaths) {
-      const absolutePath = this.resolveWorkspacePath(relativePath);
-      const currentContent = await fs.readFile(absolutePath, "utf8").catch(() => null);
-
-      if (currentContent === null) {
-        continue;
-      }
-
-      const parsed = splitFrontmatterBlock(currentContent);
-      const currentBody = parsed.frontmatter === null ? currentContent : parsed.body;
-      const nextBody = removeWorkspaceMarkdownReferences(currentBody, referencePaths);
-
-      if (nextBody === currentBody) {
-        continue;
-      }
-
-      const nextContent =
-        parsed.frontmatter === null
-          ? nextBody
-          : serializeFrontmatterDocument(parsed.frontmatter, nextBody);
-
-      await fs.writeFile(absolutePath, nextContent, "utf8");
-      updatedReferenceFiles.push(relativePath);
-    }
-
-    return updatedReferenceFiles;
   }
 
   private async writeDatasetMetadata(datasetId: string, metadata: DatasetMetadata): Promise<void> {
@@ -2195,25 +1954,27 @@ export class IntegralWorkspaceService {
     ]);
   }
 
-  private async writeVisiblePythonExecutionLog({
-    blockId,
-    definitionTitle,
-    errorMessage,
-    finishedAt,
-    startedAt,
-    status,
-    stderr,
-    stdout
-  }: {
-    blockId: string;
-    definitionTitle: string;
-    errorMessage?: string;
-    finishedAt: string;
-    startedAt: string;
-    status: "error" | "success";
-    stderr: string;
-    stdout: string;
-  }): Promise<string | null> {
+  private async writeRunExecutionLog(
+    runDirectoryAbsolutePath: string,
+    runDirectoryRelativePath: string,
+    {
+      definitionTitle,
+      errorMessage,
+      finishedAt,
+      startedAt,
+      status,
+      stderr,
+      stdout
+    }: {
+      definitionTitle: string;
+      errorMessage?: string;
+      finishedAt: string;
+      startedAt: string;
+      status: "error" | "success";
+      stderr: string;
+      stdout: string;
+    }
+  ): Promise<string | null> {
     const content = buildPythonExecutionLogText({
       definitionTitle,
       errorMessage,
@@ -2228,30 +1989,57 @@ export class IntegralWorkspaceService {
       return null;
     }
 
-    const analysisResultDirectory = await this.resolveAnalysisResultDirectory();
-    const safeBlockId = sanitizeFileStem(blockId) || createOpaqueId("BLK");
-    const relativePath = normalizeRelativePath(
-      `${analysisResultDirectory}/${INTEGRAL_BLOCK_LOG_DIRECTORY}/${safeBlockId}.log`
-    );
-    const absolutePath = this.resolveWorkspacePath(relativePath);
-
-    await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-    await fs.writeFile(absolutePath, content, "utf8");
-    await this.refreshOutputManagedFileMetadata(
-      new Map([
-        [
-          "executionLog",
-          {
-            datatype: INTEGRAL_BLOCK_LOG_DATATYPE,
-            displayName: `${definitionTitle} execution log`,
-            relativePath
-          }
-        ]
-      ]),
-      blockId
+    await fs.writeFile(
+      path.join(runDirectoryAbsolutePath, RUN_EXECUTION_LOG_FILENAME),
+      content,
+      "utf8"
     );
 
-    return toCanonicalWorkspaceTarget(relativePath);
+    return toCanonicalWorkspaceTarget(
+      `${runDirectoryRelativePath}/${RUN_EXECUTION_LOG_FILENAME}`
+    );
+  }
+
+  private async finalizeNoteRunRecord(params: {
+    blockId: string;
+    definition: IntegralBlockTypeDefinition;
+    finishedAt: string;
+    outputRelativePathMap: ReadonlyMap<string, string>;
+    resolvedBlock: IntegralBlockDocument;
+    runDirectoryAbsolutePath: string;
+    runDirectoryRelativePath: string;
+    runId: string;
+    startedAt: string;
+    status: "error" | "success";
+    summary: string;
+  }): Promise<IntegralBlockRunRecord> {
+    const outputs: Record<string, string | null> = {};
+
+    for (const slot of params.definition.outputSlots) {
+      const relativePath = params.outputRelativePathMap.get(slot.name) ?? null;
+      outputs[slot.name] =
+        relativePath && (await pathExists(this.resolveWorkspacePath(relativePath)))
+          ? relativePath
+          : null;
+    }
+
+    const record: IntegralBlockRunRecord = {
+      blockId: params.blockId,
+      blockType: params.definition.blockType,
+      finishedAt: params.finishedAt,
+      inputs: { ...params.resolvedBlock.inputs },
+      outputs,
+      params: isJsonRecord(params.resolvedBlock.params) ? params.resolvedBlock.params : {},
+      plugin: params.definition.pluginId,
+      runDirectoryPath: params.runDirectoryRelativePath,
+      runId: params.runId,
+      startedAt: params.startedAt,
+      status: params.status,
+      summary: params.summary
+    };
+
+    await this.writeNoteRunRecord(params.runDirectoryAbsolutePath, record);
+    return record;
   }
 
   private async readManagedFileMetadata(managedFileId: string): Promise<ManagedFileMetadata | null> {
@@ -2773,11 +2561,6 @@ export class IntegralWorkspaceService {
     return toDataRegistrationDirectoryRelativePath(settings.dataRegistrationDirectory);
   }
 
-  private async resolveAnalysisResultDirectory(): Promise<string> {
-    const settings = await this.appSettingsService.getSettings();
-    return toAnalysisResultDirectoryRelativePath(settings.analysisResultDirectory);
-  }
-
   private async copyManagedFileIntoWorkspace(
     sourcePath: string,
     destinationPath: string,
@@ -2832,50 +2615,16 @@ export class IntegralWorkspaceService {
     }
   }
 
-  private async resolvePlannedOutputPath(
-    outputReference: string | null,
-    outputSlot: IntegralSlotDefinition,
-    analysisDisplayName?: string | null
-  ): Promise<string> {
-    const outputExtension =
-      getIntegralSlotPrimaryExtension(outputSlot, DATASET_JSON_EXTENSION) ?? DATASET_JSON_EXTENSION;
-    const rawReference =
-      typeof outputReference === "string" && outputReference.trim().length > 0
-        ? outputReference.trim()
-        : createDefaultIntegralOutputPathWithRandomSuffix(outputSlot, {
-            analysisDisplayName,
-            outputRoot: await this.resolveAnalysisResultDirectory()
-          });
-
-    if (await this.resolveManagedDataReferenceMetadata(rawReference)) {
-      throw new Error(
-        `実行済み block は再実行できません。削除して新しい block を作成してください: ${rawReference}`
-      );
-    }
-
-    const normalizedPath = normalizePlannedWorkspaceOutputPath(rawReference);
-    if (isIntegralBundleExtension(outputExtension)) {
-      if (path.posix.extname(normalizedPath).toLowerCase() === DATASET_JSON_EXTENSION) {
-        throw new Error(`.idts output には file path ではなく folder path を指定してください: ${rawReference}`);
-      }
-
-      this.resolveWorkspacePath(normalizedPath);
-      return normalizedPath;
-    }
-
-    const outputPath = ensureOutputPathExtension(normalizedPath, outputExtension);
-
-    this.resolveWorkspacePath(outputPath);
-    return outputPath;
-  }
-
   private async resolveInputExecutionPath(
     inputReference: string,
     inputSlot: IntegralSlotDefinition
   ): Promise<string> {
     const metadata = await this.resolveManagedDataReferenceMetadata(inputReference);
+    const scratchRelativePath = metadata
+      ? null
+      : resolveNoteScratchRelativePath(inputReference);
 
-    if (!metadata) {
+    if (!metadata && !scratchRelativePath) {
       throw new Error(`input managed data が見つかりません: ${inputReference}`);
     }
 
@@ -2884,14 +2633,15 @@ export class IntegralWorkspaceService {
     const expectedExtensions = Array.from(
       new Set([...(allowedExtensions ?? []), ...(directExtension ? [directExtension] : [])])
     );
-    const absolutePath =
-      metadata.entityType === "dataset"
-        ? this.resolveWorkspacePath(metadata.path)
-        : this.resolveManagedFileContentPath(metadata);
+    const absolutePath = scratchRelativePath
+      ? this.resolveWorkspacePath(scratchRelativePath)
+      : metadata!.entityType === "dataset"
+        ? this.resolveWorkspacePath(metadata!.path)
+        : this.resolveManagedFileContentPath(metadata!);
     const stats = await fs.stat(absolutePath).catch(() => null);
 
     if (!stats) {
-      throw new Error(`input path が見つかりません: ${metadata.path}`);
+      throw new Error(`input path が見つかりません: ${scratchRelativePath ?? metadata!.path}`);
     }
 
     if (expectedExtensions.length > 0 && stats.isFile()) {
@@ -3061,160 +2811,6 @@ export class IntegralWorkspaceService {
     }
 
     return computeFileHash(absolutePath);
-  }
-
-  private async ensureOutputDatasetDirectory(
-    absolutePath: string,
-    relativePath: string
-  ): Promise<void> {
-    const stats = await fs.stat(absolutePath).catch(() => null);
-
-    if (stats === null) {
-      await fs.mkdir(absolutePath, { recursive: true });
-      return;
-    }
-
-    if (!stats.isDirectory()) {
-      throw new Error(`output folder path は directory ではありません: ${relativePath}`);
-    }
-
-    const entries = await fs.readdir(absolutePath);
-
-    if (entries.length > 0) {
-      throw new Error(`output folder は空である必要があります: ${relativePath}`);
-    }
-  }
-
-  private async createOutputDatasetsFromPlans(
-    outputDatasetPlanMap: ReadonlyMap<
-      string,
-      {
-        createdAt: string;
-        dataPath: string;
-        datatype: string | null;
-        datasetId: string;
-        manifestPath: string;
-        name: string;
-        noteTargetId?: string;
-      }
-    >,
-    createdByBlockId: string | null
-  ): Promise<Map<string, IntegralDatasetSummary>> {
-    const createdDatasets = new Map<string, IntegralDatasetSummary>();
-
-    for (const [slotName, plan] of outputDatasetPlanMap) {
-      const manifest: DatasetManifest = {
-        dataPath: plan.dataPath,
-        datatype: plan.datatype ?? undefined,
-        datasetId: plan.datasetId,
-        name: plan.name,
-        noteTargetId: normalizeManagedDataNoteTargetId(plan.noteTargetId, plan.datasetId)
-      };
-      const manifestAbsolutePath = this.resolveWorkspacePath(plan.manifestPath);
-      await fs.mkdir(path.dirname(manifestAbsolutePath), { recursive: true });
-      await fs.writeFile(manifestAbsolutePath, JSON.stringify(manifest, null, 2), "utf8");
-
-      const metadata: DatasetMetadata = {
-        createdAt: plan.createdAt,
-        createdByBlockId,
-        dataPath: plan.dataPath,
-        datatype: plan.datatype,
-        datasetId: plan.datasetId,
-        displayName: plan.name,
-        entityType: "dataset",
-        hash: await this.computeManagedDataHash(manifestAbsolutePath, "dataset-json"),
-        id: plan.datasetId,
-        name: plan.name,
-        noteTargetId: plan.noteTargetId,
-        path: plan.manifestPath,
-        provenance: "derived",
-        representation: "dataset-json",
-        visibility: "visible"
-      };
-
-      await this.writeDatasetMetadata(plan.datasetId, metadata);
-      createdDatasets.set(slotName, await this.readDatasetSummary(plan.datasetId));
-    }
-
-    return createdDatasets;
-  }
-
-  private async refreshOutputDatasetMetadata(
-    outputDatasetMap: ReadonlyMap<string, IntegralDatasetSummary>
-  ): Promise<void> {
-    for (const summary of outputDatasetMap.values()) {
-      const metadata = await this.readDatasetMetadata(summary.datasetId);
-
-      if (metadata === null) {
-        continue;
-      }
-
-      metadata.hash = await this.computeManagedDataHash(
-        this.resolveWorkspacePath(metadata.path),
-        metadata.representation
-      );
-      await this.writeDatasetMetadata(metadata.datasetId, metadata);
-    }
-  }
-
-  private async refreshOutputManagedFileMetadata(
-    outputManagedFilePlanMap: ReadonlyMap<
-      string,
-      {
-        datatype: string | null;
-        displayName: string;
-        noteTargetId?: string;
-        relativePath: string;
-      }
-    >,
-    createdByBlockId: string | null,
-    options: { allowMissingOutputs?: boolean } = {}
-  ): Promise<Map<string, IntegralManagedFileSummary>> {
-    const createdManagedFiles = new Map<string, IntegralManagedFileSummary>();
-    const missingOutputPaths: string[] = [];
-
-    for (const [slotName, plan] of outputManagedFilePlanMap) {
-      const existingPath = await this.resolveIfExists(plan.relativePath);
-
-      if (!existingPath) {
-        if (options.allowMissingOutputs === true) {
-          continue;
-        }
-
-        missingOutputPaths.push(plan.relativePath);
-        continue;
-      }
-
-      const stats = await fs.stat(existingPath);
-
-      if (!stats.isFile() && !stats.isDirectory()) {
-        throw new Error(`output path は file / directory ではありません: ${plan.relativePath}`);
-      }
-
-      const existingMetadata = await this.findManagedFileMetadataByPath(plan.relativePath);
-      const nextMetadata: ManagedFileMetadata = {
-        createdAt: existingMetadata?.createdAt ?? new Date().toISOString(),
-        createdByBlockId,
-        datatype: plan.datatype,
-        displayName: plan.displayName,
-        entityType: "managed-file",
-        hash: await this.computeManagedDataHash(existingPath, stats.isDirectory() ? "directory" : "file"),
-        id: existingMetadata?.id ?? createOpaqueId("FL"),
-        noteTargetId: plan.noteTargetId ?? existingMetadata?.noteTargetId,
-        path: plan.relativePath,
-        representation: stats.isDirectory() ? "directory" : "file",
-        visibility: inferVisibilityFromPath(plan.relativePath, stats.isDirectory() ? "directory" : "file")
-      };
-
-      await this.writeManagedFileMetadata(nextMetadata.id, nextMetadata);
-      createdManagedFiles.set(slotName, this.toManagedFileSummary(nextMetadata));
-    }
-
-    if (missingOutputPaths.length > 0) {
-      throw new Error(`output path が作成されませんでした: ${missingOutputPaths.join(", ")}`);
-    }
-
-    return createdManagedFiles;
   }
 
   private async reconcileManagedDataMetadata(): Promise<boolean> {
@@ -3775,24 +3371,15 @@ function normalizePackageBlockAliasValue(value: string): string {
 
 function normalizeBlockDocument(
   block: IntegralBlockDocument,
-  definition: IntegralBlockTypeDefinition,
-  analysisResultDirectory?: string | null
+  definition: IntegralBlockTypeDefinition
 ): IntegralBlockDocument {
   const blockId =
-    typeof block.id === "string" && block.id.trim().length > 0
-      ? block.id.trim()
-      : createOpaqueId("BLK");
+    typeof block.id === "string" && block.id.trim().length > 0 ? block.id.trim() : "B0";
 
   return {
     "block-type": definition.blockType,
     id: blockId,
     inputs: normalizeSlotMap(block.inputs, definition.inputSlots),
-    outputs: normalizeOutputSlotMap(
-      block.outputs,
-      definition.outputSlots,
-      definition.title,
-      analysisResultDirectory
-    ),
     params:
       definition.source === "external-plugin"
         ? isJsonRecord(block.params)
@@ -3821,26 +3408,61 @@ function normalizeSlotMap(
   return normalized;
 }
 
-function normalizeOutputSlotMap(
-  currentValue: Record<string, string | null> | undefined,
-  slotDefinitions: readonly IntegralSlotDefinition[],
-  analysisDisplayName?: string | null,
-  outputRoot?: string | null
-): Record<string, string | null> {
-  const normalized: Record<string, string | null> = {};
+function resolveNoteScratchRelativePath(reference: string): string | null {
+  const normalized = normalizeRelativePath(
+    resolveWorkspaceMarkdownTarget(reference) ?? reference
+  );
+  const prefix = `${STORE_DIRECTORY}/${STORAGE_NOTES_DIRECTORY}/`;
+  return normalized.toLowerCase().startsWith(prefix.toLowerCase()) ? normalized : null;
+}
 
-  for (const slot of slotDefinitions) {
-    const value = currentValue?.[slot.name];
-    normalized[slot.name] =
-      typeof value === "string" && value.trim().length > 0
-        ? value.trim()
-        : createDefaultIntegralOutputPathWithRandomSuffix(slot, {
-            analysisDisplayName,
-            outputRoot
-          });
+function normalizeIntegralBlockRunRecord(value: unknown): IntegralBlockRunRecord | null {
+  if (!isJsonRecord(value)) {
+    return null;
   }
 
-  return normalized;
+  const readString = (candidate: unknown): string | null =>
+    typeof candidate === "string" && candidate.trim().length > 0 ? candidate.trim() : null;
+  const readSlotMap = (candidate: unknown): Record<string, string | null> => {
+    if (!isJsonRecord(candidate)) {
+      return {};
+    }
+
+    return Object.fromEntries(
+      Object.entries(candidate).map(([key, entry]) => [
+        key,
+        typeof entry === "string" && entry.trim().length > 0 ? entry.trim() : null
+      ])
+    );
+  };
+
+  const blockId = readString(value.blockId);
+  const blockType = readString(value.blockType);
+  const plugin = readString(value.plugin);
+  const runDirectoryPath = readString(value.runDirectoryPath);
+  const runId = readString(value.runId);
+  const startedAt = readString(value.startedAt);
+  const finishedAt = readString(value.finishedAt);
+  const status = value.status === "error" || value.status === "success" ? value.status : null;
+
+  if (!blockId || !blockType || !plugin || !runDirectoryPath || !runId || !startedAt || !finishedAt || !status) {
+    return null;
+  }
+
+  return {
+    blockId,
+    blockType,
+    finishedAt,
+    inputs: readSlotMap(value.inputs),
+    outputs: readSlotMap(value.outputs),
+    params: isJsonRecord(value.params) ? value.params : {},
+    plugin,
+    runDirectoryPath,
+    runId,
+    startedAt,
+    status,
+    summary: readString(value.summary) ?? ""
+  };
 }
 
 function normalizeDatasetName(name: string | undefined, datasetId: string): string {
@@ -4158,26 +3780,13 @@ function parsePythonSlotDefinition(
       ? parsePythonBooleanLiteral(extractPythonMappingValue(trimmed, "auto_insert_to_work_note")) ??
         false
       : false;
-  const embedToSharedNote =
-    direction === "output"
-      ? parsePythonBooleanLiteral(extractPythonMappingValue(trimmed, "embed_to_shared_note")) ?? false
-      : false;
-  const sharedNoteWithInput =
-    direction === "output"
-      ? normalizeDiscoveredSlotNames([
-          parsePythonStringLiteral(extractPythonMappingValue(trimmed, "share_note_with_input")) ?? ""
-        ])[0] ?? null
-      : null;
 
   return {
     autoInsertToWorkNote: direction === "output" ? autoInsertToWorkNote : undefined,
     datatype: datatypeValue ?? undefined,
     extension: direction === "output" ? directExtension ?? normalizedExtensions[0] : undefined,
     extensions: normalizedExtensions.length > 0 ? normalizedExtensions : undefined,
-    name: normalizedName,
-    shareNoteWithInput:
-      direction === "output" && sharedNoteWithInput ? sharedNoteWithInput : undefined,
-    embedToSharedNote: direction === "output" ? embedToSharedNote : undefined
+    name: normalizedName
   };
 }
 
@@ -4600,16 +4209,6 @@ function parsePythonCallableBlockType(
   };
 }
 
-function createDatasetManifestPathInDirectory(
-  directoryRelativePath: string,
-  datasetName: string,
-  datasetId: string
-): string {
-  const normalizedDirectory = normalizeRelativePath(directoryRelativePath);
-  const stem = sanitizeFileStem(path.posix.basename(datasetName)) || datasetId;
-  return normalizeRelativePath(`${normalizedDirectory}/${stem}${DATASET_JSON_EXTENSION}`);
-}
-
 function createUniqueSourceMemberEntryName(
   originalName: string,
   managedFileId: string,
@@ -4678,7 +4277,7 @@ function normalizePlannedWorkspaceOutputPath(value: string): string {
   }
 
   if (parts[0]?.toLowerCase() === STORE_DIRECTORY) {
-    throw new Error(".store 配下は system 管理領域のため指定できません。");
+    throw new Error(".storage 配下は system 管理領域のため指定できません。");
   }
 
   return parts.join("/");
@@ -4704,14 +4303,6 @@ function ensureOutputPathExtension(relativePath: string, extension: string): str
   }
 
   return relativePath;
-}
-
-function resolveOutputDisplayName(relativePath: string, fallback: string): string {
-  const baseName = path.posix.basename(relativePath);
-  const extension = path.posix.extname(baseName);
-  const stem = extension.length > 0 ? baseName.slice(0, -extension.length) : baseName;
-  const normalized = stem.trim();
-  return normalized.length > 0 ? normalized : fallback;
 }
 
 function normalizeRelativePath(relativePath: string): string {
@@ -5041,10 +4632,6 @@ function normalizeManagedFileMetadata(value: unknown): ManagedFileMetadata | nul
   return null;
 }
 
-function createManagedDataNoteRelativePath(targetId: string): string {
-  return `${STORE_DIRECTORY}/${STORE_METADATA_DIRECTORY}/data-notes/${targetId.trim()}.md`;
-}
-
 function normalizeManagedDataNoteTargetId(value: unknown, fallbackId: string): string {
   const fallback = fallbackId.trim();
   const candidate = typeof value === "string" ? value.trim() : "";
@@ -5061,48 +4648,6 @@ function buildWorkNoteProjectionMarkdown(targets: readonly string[]): string | n
   }
 
   return normalizedTargets.map((target) => `![](${target})`).join("\n\n");
-}
-
-function buildDataNoteProjectionMarkdown(
-  sourceNotePath: string,
-  blockId: string,
-  targets: readonly string[]
-): string | null {
-  const embedsMarkdown = buildWorkNoteProjectionMarkdown(targets);
-
-  if (!embedsMarkdown) {
-    return null;
-  }
-
-  return `${buildProvenanceLinkMarkdown(sourceNotePath, blockId)}\n\n${embedsMarkdown}`;
-}
-
-function buildProvenanceLinkMarkdown(sourceNotePath: string, blockId: string): string {
-  const normalizedPath = normalizeRelativePath(sourceNotePath);
-  const normalizedBlockId = blockId.trim();
-  const target = `${toCanonicalWorkspaceTarget(normalizedPath)}#${normalizedBlockId}`;
-  return `[${normalizedPath} / ${normalizedBlockId}](${target})`;
-}
-
-function appendMarkdownToNoteBody(existingBody: string, markdownToAppend: string): string {
-  const normalizedExistingBody = existingBody.replace(/\r\n/gu, "\n");
-  const normalizedMarkdownToAppend = markdownToAppend.trim();
-
-  if (normalizedMarkdownToAppend.length === 0) {
-    return normalizedExistingBody;
-  }
-
-  if (normalizedExistingBody.trim().length === 0) {
-    return `${normalizedMarkdownToAppend}\n`;
-  }
-
-  const separator = normalizedExistingBody.endsWith("\n\n")
-    ? ""
-    : normalizedExistingBody.endsWith("\n")
-      ? "\n"
-      : "\n\n";
-
-  return `${normalizedExistingBody}${separator}${normalizedMarkdownToAppend}\n`;
 }
 
 function supportsManagedFileDataNote(
@@ -5288,121 +4833,6 @@ function collectTrackingCandidateNames(
   }
 
   return candidateNames;
-}
-
-function collectGeneratedOutputReferencePaths(
-  metadataList: readonly ManagedDataMetadata[]
-): string[] {
-  const referencePaths = new Set<string>();
-
-  for (const metadata of metadataList) {
-    if (metadata.entityType === "dataset") {
-      const dataPath = normalizeRelativePath(metadata.dataPath ?? "");
-
-      if (dataPath.length > 0) {
-        referencePaths.add(dataPath);
-      }
-
-      referencePaths.add(normalizeRelativePath(metadata.path));
-      continue;
-    }
-
-    referencePaths.add(normalizeRelativePath(metadata.path));
-  }
-
-  return [...referencePaths]
-    .filter((relativePath) => relativePath.length > 0)
-    .sort((left, right) => left.localeCompare(right, "ja"));
-}
-
-function collectGeneratedOutputReferenceMatchKeys(
-  references: readonly (string | null)[]
-): Set<string> {
-  const keys = new Set<string>();
-
-  for (const reference of references) {
-    if (typeof reference !== "string") {
-      continue;
-    }
-
-    const trimmed = reference.trim();
-
-    if (trimmed.length === 0) {
-      continue;
-    }
-
-    keys.add(trimmed);
-    const resolvedPath = resolveWorkspaceMarkdownTarget(trimmed) ?? trimmed;
-    const normalizedPath = normalizeRelativePath(resolvedPath);
-
-    if (normalizedPath.length > 0) {
-      keys.add(normalizedPath);
-      keys.add(toCanonicalWorkspaceTarget(normalizedPath));
-    }
-  }
-
-  return keys;
-}
-
-function doesGeneratedOutputReferenceMatchMetadata(
-  metadata: ManagedDataMetadata,
-  outputReferenceKeys: ReadonlySet<string>
-): boolean {
-  if (outputReferenceKeys.size === 0) {
-    return true;
-  }
-
-  const candidateKeys = [
-    metadata.id,
-    metadata.path,
-    toCanonicalWorkspaceTarget(metadata.path),
-    metadata.entityType === "dataset" ? metadata.datasetId : null,
-    metadata.entityType === "dataset" ? metadata.dataPath ?? null : null,
-    metadata.entityType === "dataset" && metadata.dataPath
-      ? toCanonicalWorkspaceTarget(metadata.dataPath)
-      : null
-  ];
-
-  return candidateKeys.some((candidate) => {
-    if (!candidate) {
-      return false;
-    }
-
-    return (
-      outputReferenceKeys.has(candidate) ||
-      outputReferenceKeys.has(normalizeRelativePath(candidate))
-    );
-  });
-}
-
-async function collectMarkdownRelativePathsForReferenceCleanup(
-  rootPath: string,
-  currentPath: string = rootPath
-): Promise<string[]> {
-  const entries = await fs.readdir(currentPath, { withFileTypes: true }).catch(() => []);
-  const relativePaths: string[] = [];
-
-  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name, "ja"))) {
-    const absolutePath = path.join(currentPath, entry.name);
-    const relativePath = path.relative(rootPath, absolutePath).split(path.sep).join("/");
-
-    if (entry.isDirectory()) {
-      if (REFERENCE_CLEANUP_EXCLUDED_DIRECTORY_NAMES.has(entry.name)) {
-        continue;
-      }
-
-      relativePaths.push(
-        ...(await collectMarkdownRelativePathsForReferenceCleanup(rootPath, absolutePath))
-      );
-      continue;
-    }
-
-    if (entry.isFile() && path.extname(entry.name).toLowerCase() === ".md") {
-      relativePaths.push(relativePath);
-    }
-  }
-
-  return relativePaths;
 }
 
 function doesEntryMatchRepresentation(

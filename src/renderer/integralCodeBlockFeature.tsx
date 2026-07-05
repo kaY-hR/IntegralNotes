@@ -28,12 +28,9 @@ import type {
   IntegralManagedFileSummary,
   IntegralParamSchemaProperty,
   IntegralParamsSchema,
-  IntegralParamValue,
-  IntegralSlotDefinition,
-  UndoIntegralBlockResult
+  IntegralParamValue
 } from "../shared/integral";
 import {
-  createDefaultIntegralOutputPath,
   getIntegralSlotPrimaryExtension,
   isIntegralBundleExtension,
   normalizeIntegralParams,
@@ -57,7 +54,6 @@ import { requestOpenManagedDataNote } from "./workspaceOpenEvents";
 import { setIntegralPluginRuntimeCatalog } from "./integralPluginRuntime";
 import {
   INTEGRAL_BLOCK_LANGUAGE,
-  createInitialIntegralBlock,
   getIntegralBlockDefinition,
   normalizeIntegralBlockInputReferencesWithCatalog,
   parseIntegralBlockSource,
@@ -67,7 +63,6 @@ import {
 } from "./integralBlockRegistry";
 
 interface IntegralCodeBlockFeatureOptions {
-  getAnalysisResultDirectory?: () => string | null;
   getWorkspaceEntries?: () => WorkspaceEntry[];
   onExecuteBlockError?: (payload: {
     errorMessage: string;
@@ -76,11 +71,6 @@ interface IntegralCodeBlockFeatureOptions {
   onExecuteBlockResult?: (payload: {
     previousBlockSource: string;
     result: ExecuteIntegralBlockResult;
-  }) => void;
-  onUndoBlockResult?: (payload: {
-    nextBlockSource: string;
-    previousBlockSource: string;
-    result: UndoIntegralBlockResult;
   }) => void;
   sourceNotePath?: string | null;
 }
@@ -314,7 +304,6 @@ class IntegralNotesBlockView implements NodeView {
 
     this.root.render(
         <IntegralBlockPanel
-          analysisResultDirectory={this.options.getAnalysisResultDirectory?.() ?? null}
           onAssignInputReference={(slotName, inputReference) => {
           const result = applyIntegralBlockMutation(rawText, (currentBlock) => ({
             ...currentBlock,
@@ -346,26 +335,6 @@ class IntegralNotesBlockView implements NodeView {
 
           this.applyTextChange(result.nextText);
         }}
-        onAssignOutputReference={(slotName, outputReference) => {
-          const result = applyIntegralBlockMutation(rawText, (currentBlock) => ({
-            ...currentBlock,
-            outputs: {
-              ...currentBlock.outputs,
-              [slotName]: outputReference
-            }
-          }));
-
-          if (result.error) {
-            this.runState = createErrorRunState(result.error);
-            this.render();
-            return;
-          }
-
-          this.applyTextChange(result.nextText);
-        }}
-        onDeleteBlock={() => {
-          this.deleteBlock();
-        }}
         onUpdateParams={(nextParams) => {
           const result = applyIntegralBlockMutation(rawText, (currentBlock) => ({
             ...currentBlock,
@@ -382,9 +351,6 @@ class IntegralNotesBlockView implements NodeView {
         }}
         onRun={() => {
           void this.handleRun();
-        }}
-        onUndo={() => {
-          void this.handleUndo();
         }}
         parsed={parsed}
         runState={this.runState}
@@ -412,16 +378,6 @@ class IntegralNotesBlockView implements NodeView {
         value: nextText
       })
     );
-  }
-
-  private deleteBlock(): void {
-    const position = this.getPos();
-
-    if (position === undefined) {
-      return;
-    }
-
-    this.view.dispatch(this.view.state.tr.delete(position, position + this.node.nodeSize));
   }
 
   private async handleRun(): Promise<void> {
@@ -508,101 +464,21 @@ class IntegralNotesBlockView implements NodeView {
     }
   }
 
-  private async handleUndo(): Promise<void> {
-    if (this.runState.status === "running") {
-      return;
-    }
-
-    const rawText = readIntegralNodeValue(this.node);
-    const parsed = parseIntegralDraft(rawText);
-
-    if (!parsed.block) {
-      this.runState = createErrorRunState(parsed.error);
-      this.render();
-      return;
-    }
-
-    const blockDefinition = getIntegralBlockDefinition(
-      parsed.block.plugin,
-      parsed.block["block-type"]
-    );
-
-    if (!blockDefinition) {
-      this.runState = createErrorRunState("block 定義が見つかりません。");
-      this.render();
-      return;
-    }
-
-    this.runState = {
-      finishedAt: null,
-      logLines: [],
-      startedAt: new Date().toISOString(),
-      status: "running",
-      summary: "Undo 中..."
-    };
-    this.render();
-
-    try {
-      const result = await window.integralNotes.undoIntegralBlock({
-        block: parsed.block
-      });
-
-      if (this.destroyed) {
-        return;
-      }
-
-      const nextBlockSource = serializeIntegralBlockContent(
-        createInitialIntegralBlock(blockDefinition, {
-          outputRoot: this.options.getAnalysisResultDirectory?.() ?? null
-        })
-      );
-
-      this.runState = createIdleRunState();
-
-      if (this.options.onUndoBlockResult) {
-        this.options.onUndoBlockResult({
-          nextBlockSource,
-          previousBlockSource: rawText,
-          result
-        });
-      } else {
-        this.applyTextChange(nextBlockSource);
-      }
-    } catch (error) {
-      if (this.destroyed) {
-        return;
-      }
-
-      this.runState = createErrorRunState(formatErrorMessage(error));
-    }
-
-    if (!this.destroyed) {
-      this.render();
-    }
-  }
 }
 
 function IntegralBlockPanel({
-  analysisResultDirectory,
   onAssignInputReference,
-  onAssignOutputReference,
-  onDeleteBlock,
   onReplaceInputReferences,
   onUpdateParams,
   onRun,
-  onUndo,
   parsed,
   runState,
   selected
 }: {
-  analysisResultDirectory?: string | null;
   onAssignInputReference: (slotName: string, inputReference: string | null) => void;
-  onAssignOutputReference: (slotName: string, outputReference: string | null) => void;
-  onDeleteBlock: () => void;
   onReplaceInputReferences: (inputReferences: Record<string, string | null>) => void;
   onUpdateParams: (nextParams: Record<string, unknown>) => void;
   onRun: () => void;
-  onUndo: () => void;
   parsed: ParsedIntegralDraft;
   runState: RunState;
   selected: boolean;
@@ -700,46 +576,17 @@ function IntegralBlockPanel({
     );
   };
 
-  const resolveStoredOutputReference = (
-    reference: string | null
-  ): IntegralDatasetSummary | IntegralManagedFileSummary | null => {
-    if (!reference) {
-      return null;
-    }
-
-    return resolveDataset(reference) ?? resolveManagedFile(reference);
-  };
-
-  const isExecutedOutputReference = (
-    reference: string | null,
-    blockId: string | undefined
-  ): boolean => {
-    if (!blockId) {
-      return false;
-    }
-
-    const managedData = resolveStoredOutputReference(reference);
-    return managedData?.createdByBlockId === blockId;
-  };
-
   const toStoredDatasetReference = (datasetId: string): string => {
     return datasetId;
   };
   const blockDefinition = parsed.block
     ? getIntegralBlockDefinition(parsed.block.plugin, parsed.block["block-type"])
     : null;
-  const isExecutedBlock =
-    parsed.block !== null &&
-    blockDefinition?.executionMode === "manual" &&
-    blockDefinition.outputSlots.length > 0 &&
-    blockDefinition.outputSlots.some((slot) =>
-      isExecutedOutputReference(parsed.block?.outputs[slot.name] ?? null, parsed.block?.id)
-    );
   const blockCollapseIdentity = parsed.block
     ? createIntegralBlockCollapseIdentity(parsed.block)
     : "invalid";
   const blockCollapseSignature = parsed.block
-    ? createIntegralBlockCollapseSignature(parsed.block, isExecutedBlock)
+    ? createIntegralBlockCollapseSignature(parsed.block)
     : "invalid";
   const [isCollapsed, setIsCollapsed] = useState(false);
   const autoCollapsedSignatureRef = useRef<string | null>(null);
@@ -762,20 +609,11 @@ function IntegralBlockPanel({
       return;
     }
 
-    if (isExecutedBlock) {
-      if (autoCollapsedSignatureRef.current !== blockCollapseSignature) {
-        autoCollapsedSignatureRef.current = blockCollapseSignature;
-        setIsCollapsed(true);
-      }
-
-      return;
-    }
-
     if (autoCollapsedSignatureRef.current !== null) {
       autoCollapsedSignatureRef.current = null;
       setIsCollapsed(false);
     }
-  }, [blockCollapseSignature, isExecutedBlock, parsed.block]);
+  }, [blockCollapseSignature, parsed.block]);
 
   useEffect(() => {
     if (!isCollapsed) {
@@ -994,25 +832,6 @@ function IntegralBlockPanel({
     );
   };
 
-  const chooseOutputDirectory = async (
-    slotName: string,
-    outputReference: string | null
-  ): Promise<void> => {
-    try {
-      const selectedPath = await window.integralNotes.selectWorkspaceDirectory(
-        resolveWorkspaceMarkdownTarget(outputReference ?? "") ?? outputReference
-      );
-
-      if (!selectedPath) {
-        return;
-      }
-
-      onAssignOutputReference(slotName, toCanonicalWorkspaceTarget(selectedPath));
-    } catch (error) {
-      setInlineError(toErrorMessage(error));
-    }
-  };
-
   const handleSlotFieldBlur = (fieldKey: string): void => {
     window.setTimeout(() => {
       commitSlotFieldPickerQuery(fieldKey);
@@ -1184,7 +1003,7 @@ function IntegralBlockPanel({
     blockDefinition.externalPlugin?.rendererMode === "iframe";
   const paramsForm = blockDefinition?.paramsSchema ? (
     <IntegralParamsForm
-      disabled={isExecutedBlock || runState.status === "running"}
+      disabled={runState.status === "running"}
       onUpdateParams={(nextParams) => {
         setInlineError(null);
         onUpdateParams(normalizeIntegralParams(nextParams, blockDefinition.paramsSchema));
@@ -1313,7 +1132,7 @@ function IntegralBlockPanel({
                       <strong>{slot.name}</strong>
                     </div>
 
-                    {blockDefinition.executionMode === "manual" && !isExecutedBlock ? (
+                    {blockDefinition.executionMode === "manual" ? (
                       <div className="integral-slot-row__field">
                         <div className="integral-slot-row__input-wrap">
                           <input
@@ -1437,20 +1256,9 @@ function IntegralBlockPanel({
                 <strong>Outputs</strong>
                 <span>{blockDefinition.outputSlots.length} slots</span>
               </div>
-              {blockDefinition.outputSlots.map((slot, index) => {
-                const outputReference = parsed.block.outputs[slot.name] ?? null;
-                const outputManagedData = resolveManagedDataNoteTarget(outputReference);
-                const outputFieldValue = outputManagedData
-                  ? toWorkspaceReferenceFieldValue(outputReference)
-                  : outputReference ?? "";
-                const isBundleOutput = isIntegralBundleExtension(
-                  getIntegralSlotPrimaryExtension(slot, ".idts")
-                );
-                const outputPlaceholder = createDefaultIntegralOutputPath(slot, "A1B", {
-                  analysisDisplayName: blockDefinition.title,
-                  outputRoot: analysisResultDirectory,
-                  timestamp: isBundleOutput ? "yyyyMMddHHmm" : undefined
-                });
+              {blockDefinition.outputSlots.map((slot) => {
+                const outputExtension = getIntegralSlotPrimaryExtension(slot, ".idts") ?? ".idts";
+                const isBundleOutput = isIntegralBundleExtension(outputExtension);
 
                 return (
                   <div
@@ -1463,54 +1271,13 @@ function IntegralBlockPanel({
                       </div>
 
                       <div className="integral-output-slot-row__path">
-                        <input
-                          className="integral-output-slot-row__path-input"
-                          data-integral-focus-target={
-                            blockDefinition.inputSlots.length === 0 && index === 0
-                              ? "primary"
-                              : undefined
-                          }
-                          disabled={isExecutedBlock}
-                          onChange={(event) => {
-                            setInlineError(null);
-                            onAssignOutputReference(
-                              slot.name,
-                              event.target.value.trim().length > 0 ? event.target.value : null
-                            );
-                          }}
-                          placeholder={outputPlaceholder}
-                          spellCheck={false}
-                          type="text"
-                          value={outputFieldValue}
-                        />
-                        {isBundleOutput && !isExecutedBlock ? (
-                          <button
-                            className="button button--ghost button--xs"
-                            onClick={() => {
-                              void chooseOutputDirectory(slot.name, outputReference);
-                            }}
-                            type="button"
-                          >
-                            選択
-                          </button>
-                        ) : null}
+                        <span
+                          className="integral-output-slot-row__auto"
+                          title="実行のたびに note の run フォルダへ自動保存されます"
+                        >
+                          {isBundleOutput ? `runs/{run}/${slot.name}/` : `runs/{run}/${slot.name}${outputExtension}`}
+                        </span>
                       </div>
-
-                      {outputManagedData?.canOpenDataNote ? (
-                        <div className="integral-slot-row__actions">
-                          <button
-                            className="integral-slot-row__link integral-slot-row__link--note"
-                            onClick={() => {
-                              openManagedDataNote(outputReference);
-                            }}
-                            tabIndex={-1}
-                            title={outputManagedData ? `最新: ${outputManagedData.displayName}` : undefined}
-                            type="button"
-                          >
-                            ノート
-                          </button>
-                        </div>
-                      ) : null}
                     </div>
                   </div>
                 );
@@ -1607,28 +1374,6 @@ function IntegralBlockPanel({
 
           {isCollapsed ? null : slotAssignments}
 
-          {!isCollapsed && isExecutedBlock ? (
-            <div className="integral-code-block__runbar">
-              <div className="integral-code-block__runbar-actions">
-                <button
-                  className="integral-code-block__button integral-code-block__button--ghost"
-                  disabled={runState.status === "running"}
-                  onClick={onUndo}
-                  type="button"
-                >
-                  {runState.status === "running" ? "Undo 中..." : "Undo"}
-                </button>
-                <button
-                  className="integral-code-block__button integral-code-block__button--ghost"
-                  disabled={runState.status === "running"}
-                  onClick={onDeleteBlock}
-                  type="button"
-                >
-                  Delete
-                </button>
-              </div>
-            </div>
-          ) : null}
         </div>
 
         {!isCollapsed && inlineError ? (
@@ -1677,35 +1422,14 @@ function IntegralBlockPanel({
 
         {!isCollapsed && blockDefinition.executionMode === "manual" && !hasCustomRenderer ? (
           <div className="integral-code-block__runbar">
-            {isExecutedBlock ? (
-              <div className="integral-code-block__runbar-actions">
-                <button
-                  className="integral-code-block__button integral-code-block__button--ghost"
-                  disabled={runState.status === "running"}
-                  onClick={onUndo}
-                  type="button"
-                >
-                  {runState.status === "running" ? "Undo 中..." : "Undo"}
-                </button>
-                <button
-                  className="integral-code-block__button integral-code-block__button--ghost"
-                  disabled={runState.status === "running"}
-                  onClick={onDeleteBlock}
-                  type="button"
-                >
-                  Delete
-                </button>
-              </div>
-            ) : (
-              <button
-                className="integral-code-block__button integral-code-block__button--primary"
-                disabled={runState.status === "running"}
-                onClick={onRun}
-                type="button"
-              >
-                {runState.status === "running" ? "実行中..." : "Run"}
-              </button>
-            )}
+            <button
+              className="integral-code-block__button integral-code-block__button--primary"
+              disabled={runState.status === "running"}
+              onClick={onRun}
+              type="button"
+            >
+              {runState.status === "running" ? "実行中..." : "Run"}
+            </button>
           </div>
         ) : null}
 
@@ -2266,18 +1990,13 @@ function createIntegralBlockCollapseIdentity(block: IntegralBlockDocument): stri
   return [block.id ?? "", block.plugin, block["block-type"]].join("|");
 }
 
-function createIntegralBlockCollapseSignature(
-  block: IntegralBlockDocument,
-  isExecutedBlock: boolean
-): string {
-  const outputSignature = Object.entries(block.outputs)
+function createIntegralBlockCollapseSignature(block: IntegralBlockDocument): string {
+  const inputSignature = Object.entries(block.inputs)
     .sort(([leftName], [rightName]) => leftName.localeCompare(rightName, "ja"))
     .map(([slotName, value]) => `${slotName}=${value ?? ""}`)
     .join("&");
 
-  return `${createIntegralBlockCollapseIdentity(block)}|executed=${
-    isExecutedBlock ? "1" : "0"
-  }|outputs=${outputSignature}`;
+  return `${createIntegralBlockCollapseIdentity(block)}|inputs=${inputSignature}`;
 }
 
 function createIdleRunState(): RunState {

@@ -54,6 +54,7 @@ import {
   validateMarkdownDocument
 } from "../shared/markdownValidation";
 import { ActivityBar, type ActivityBarItem } from "./ActivityBar";
+import { ArtifactTrayView, collectNoteTrayFiles } from "./ArtifactTrayView";
 import { DataRegistrationDialog } from "./DataRegistrationDialog";
 import { ExternalPluginSidebarView } from "./ExternalPluginSidebarView";
 import { FileTree, type FileTreeInlineEditorState } from "./FileTree";
@@ -177,6 +178,7 @@ interface OpenWorkspaceFileOptions {
 const MAIN_TABSET_ID = "editor-main";
 const BUILTIN_EXPLORER_SIDEBAR_VIEW_ID = "builtin:explorer";
 const BUILTIN_SEARCH_SIDEBAR_VIEW_ID = "builtin:search";
+const BUILTIN_TRAY_SIDEBAR_VIEW_ID = "builtin:tray";
 const WORKSPACE_TOOL_TAB_ID_PREFIX = "workspace-tool::";
 const MARKDOWN_EDITOR_WIDTH_STORAGE_KEY = "integralnotes.markdownEditorWidth";
 const EXPLORER_OPEN_TABS_HEIGHT_STORAGE_KEY = "integralnotes.explorerOpenTabsHeight";
@@ -264,6 +266,16 @@ function SearchSidebarIcon(): JSX.Element {
     <svg aria-hidden="true" className="activity-bar__icon-svg" viewBox="0 0 16 16">
       <circle cx="6.5" cy="6.5" r="3.75" />
       <path d="m9.4 9.4 4.1 4.1" />
+    </svg>
+  );
+}
+
+function TraySidebarIcon(): JSX.Element {
+  return (
+    <svg aria-hidden="true" className="activity-bar__icon-svg" viewBox="0 0 16 16">
+      <path d="M2 8.5V12h12V8.5" />
+      <path d="M2 8.5h3.4l1.1 1.6h3l1.1-1.6H14" />
+      <path d="M5.2 2.8h5.6v3.4" />
     </svg>
   );
 }
@@ -504,7 +516,7 @@ function filterWorkspaceEntries(
 
 function createManagedDataNoteRelativePath(targetId: string): string {
   const normalizedId = targetId.trim();
-  return `.store/.integral/data-notes/${normalizedId}.md`;
+  return `.storage/data-notes/${normalizedId}.md`;
 }
 
 function createManagedDataNoteTabName(displayName: string): string {
@@ -3213,7 +3225,7 @@ export function App(): JSX.Element {
         contentToSave,
         assetCatalog
       );
-      const validation = validateMarkdownDocument(normalizedContent, { assetCatalog });
+      const validation = validateMarkdownDocument(normalizedContent, {});
 
       if (!validation.ok) {
         throw new Error(
@@ -4433,6 +4445,18 @@ export function App(): JSX.Element {
         );
       }
 
+      const normalizeNoteFolderLookupPath = (value: string): string =>
+        value.replace(/\\/gu, "/").replace(/^\/+/u, "").toLowerCase();
+      const editorNoteId =
+        assetCatalog.managedFiles.find(
+          (file) =>
+            normalizeNoteFolderLookupPath(file.path) ===
+            normalizeNoteFolderLookupPath(relativePath)
+        )?.id ?? null;
+      const editorTrayFiles = editorNoteId
+        ? collectNoteTrayFiles(workspace?.entries ?? [], `.storage/notes/${editorNoteId}`)
+        : [];
+
       return (
         <MilkdownEditor
           focusedBlockId={pendingFocusedBlockByPath[relativePath] ?? null}
@@ -4442,6 +4466,7 @@ export function App(): JSX.Element {
           key={`${relativePath}:${tab.editorMode}:${pluginCatalogRevision}`}
           analysisResultDirectory={appSettings?.analysisResultDirectory ?? null}
           linkPickerRanking={appSettings?.linkPickerRanking ?? DEFAULT_LINK_PICKER_RANKING}
+          trayFiles={editorTrayFiles}
           onChange={(markdown) => {
             updateTabContent(relativePath, markdown);
           }}
@@ -5009,6 +5034,33 @@ export function App(): JSX.Element {
     />
   );
 
+  const renderTraySidebarView = (): JSX.Element => {
+    const contextPath = activeWorkspaceContextPath ?? null;
+    const trayNotePath =
+      contextPath && contextPath.toLowerCase().endsWith(".md") ? contextPath : null;
+    const normalizeTrayPath = (value: string): string =>
+      value.replace(/\\/gu, "/").replace(/^\/+/u, "").toLowerCase();
+    const trayNoteId = trayNotePath
+      ? assetCatalog.managedFiles.find(
+          (file) => normalizeTrayPath(file.path) === normalizeTrayPath(trayNotePath)
+        )?.id ?? null
+      : null;
+
+    return (
+      <ArtifactTrayView
+        noteId={trayNoteId}
+        notePath={trayNotePath}
+        onOpenFile={(relativePath) => {
+          void openWorkspaceFile(relativePath);
+        }}
+        onRevealInFileManager={(relativePath) => {
+          void window.integralNotes.openPathInFileManager(relativePath);
+        }}
+        workspaceEntries={workspace?.entries ?? []}
+      />
+    );
+  };
+
   const sidebarViewDefinitions: SidebarViewDefinition[] = [
     {
       activityIcon: <ExplorerSidebarIcon />,
@@ -5021,6 +5073,12 @@ export function App(): JSX.Element {
       id: BUILTIN_SEARCH_SIDEBAR_VIEW_ID,
       render: renderSearchSidebarView,
       title: "Search"
+    },
+    {
+      activityIcon: <TraySidebarIcon />,
+      id: BUILTIN_TRAY_SIDEBAR_VIEW_ID,
+      render: renderTraySidebarView,
+      title: "Tray"
     },
     ...installedPlugins.flatMap((plugin) =>
       plugin.sidebarViews.map((sidebarView) => ({

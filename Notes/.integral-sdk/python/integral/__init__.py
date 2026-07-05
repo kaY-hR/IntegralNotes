@@ -114,7 +114,7 @@ def resolve_dataset_input(value: str | os.PathLike[str] | None) -> Path:
 
     IntegralNotes passes .idts input slots as manifest file paths. Use this helper
     when a script wants a directory that can be globbed. Source datasets without a
-    dataPath are materialized under .store/.integral/materialized-datasets using
+    dataPath are materialized under .storage/cache/materialized-datasets using
     copies, so treat the returned directory as read-only scratch input.
     """
     dataset = _read_dataset_input(value)
@@ -364,7 +364,7 @@ def _find_workspace_root(path_value: Path) -> Path:
     start = path_value.resolve()
 
     for candidate in (start.parent, *start.parents):
-        if (candidate / ".store" / ".integral").is_dir():
+        if (candidate / ".storage" / "registry").is_dir():
             return candidate
 
     raise FileNotFoundError(
@@ -377,7 +377,7 @@ def _read_managed_file_metadata(
     workspace_root: Path,
     managed_file_id: str,
 ) -> Mapping[str, Any] | None:
-    metadata_path = workspace_root / ".store" / ".integral" / f"{managed_file_id}.json"
+    metadata_path = workspace_root / ".storage" / "registry" / f"{managed_file_id}.json"
 
     if not metadata_path.exists():
         return None
@@ -391,8 +391,8 @@ def _read_managed_file_metadata(
 def _materialize_dataset_members(dataset: IntegralDatasetInput) -> Path:
     target_root = (
         dataset.workspace_root
-        / ".store"
-        / ".integral"
+        / ".storage"
+        / "cache"
         / "materialized-datasets"
         / dataset.dataset_id
     )

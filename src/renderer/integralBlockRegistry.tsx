@@ -6,9 +6,8 @@ import type {
   IntegralManagedFileSummary
 } from "../shared/integral";
 import {
-  type CreateDefaultIntegralOutputPathOptions,
-  createDefaultIntegralOutputPathWithRandomSuffix,
   createDefaultIntegralParams,
+  createNoteLocalIntegralBlockId,
   normalizeIntegralParams
 } from "../shared/integral";
 
@@ -64,23 +63,12 @@ export function parseIntegralBlockSource(
 
 export function createInitialIntegralBlock(
   definition: IntegralBlockDefinition,
-  outputOptions: CreateDefaultIntegralOutputPathOptions = {}
+  existingBlockIds: Iterable<string> = []
 ): IntegralJsonBlock {
-  const defaultOutputOptions = {
-    ...outputOptions,
-    analysisDisplayName: outputOptions.analysisDisplayName ?? definition.title
-  };
-
   return {
     "block-type": definition.blockType,
-    id: createBlockId(),
+    id: createNoteLocalIntegralBlockId(existingBlockIds),
     inputs: Object.fromEntries(definition.inputSlots.map((slot) => [slot.name, null])),
-    outputs: Object.fromEntries(
-      definition.outputSlots.map((slot) => [
-        slot.name,
-        createDefaultIntegralOutputPathWithRandomSuffix(slot, defaultOutputOptions)
-      ])
-    ),
     params: createDefaultIntegralParams(definition.paramsSchema),
     plugin: definition.pluginId
   };
@@ -88,30 +76,29 @@ export function createInitialIntegralBlock(
 
 export function createIntegralBlockMarkdown(
   definition: IntegralBlockDefinition,
-  outputOptions: CreateDefaultIntegralOutputPathOptions = {}
+  existingBlockIds: Iterable<string> = []
 ): string {
   return toIntegralCodeBlock(
-    serializeIntegralBlockContent(createInitialIntegralBlock(definition, outputOptions))
+    serializeIntegralBlockContent(createInitialIntegralBlock(definition, existingBlockIds))
   );
 }
 
 export function createPythonIntegralBlockMarkdown(
   blockType: string,
-  outputOptions: CreateDefaultIntegralOutputPathOptions = {}
+  existingBlockIds: Iterable<string> = []
 ): string {
   const definition = getIntegralBlockDefinition(GENERAL_ANALYSIS_PLUGIN_ID, blockType);
 
   if (definition) {
-    return createIntegralBlockMarkdown(definition, outputOptions);
+    return createIntegralBlockMarkdown(definition, existingBlockIds);
   }
 
   return toIntegralCodeBlock(
     serializeIntegralBlockContent({
       "block-type": blockType,
-      id: createBlockId(),
+      id: createNoteLocalIntegralBlockId(existingBlockIds),
       inputs: {},
-      outputs: {},
-      params: createDefaultIntegralParams(definition?.paramsSchema),
+      params: {},
       plugin: GENERAL_ANALYSIS_PLUGIN_ID
     })
   );
@@ -156,6 +143,17 @@ export function normalizeIntegralBlockInputReferencesInMarkdown(
     return markdown;
   }
 
+  const usedBlockIds = new Set<string>();
+
+  for (const match of markdown.matchAll(/```itg-notes\r?\n([\s\S]*?)\r?\n```/gu)) {
+    const parsed = parseIntegralBlockSource(INTEGRAL_BLOCK_LANGUAGE, match[1] ?? "");
+    const id = parsed?.block.id?.trim();
+
+    if (id && id.length > 0) {
+      usedBlockIds.add(id);
+    }
+  }
+
   return markdown.replace(/```itg-notes\r?\n([\s\S]*?)\r?\n```/gu, (fullMatch, blockSource) => {
     const rawBlockSource = typeof blockSource === "string" ? blockSource : "";
     const parsed = parseIntegralBlockSource(INTEGRAL_BLOCK_LANGUAGE, rawBlockSource);
@@ -164,10 +162,21 @@ export function normalizeIntegralBlockInputReferencesInMarkdown(
       return fullMatch;
     }
 
-    const normalizedBlock = normalizeIntegralBlockInputReferencesWithCatalog(
+    let normalizedBlock = normalizeIntegralBlockInputReferencesWithCatalog(
       parsed.block,
       assetCatalog
     );
+
+    const currentId = normalizedBlock.id?.trim() ?? "";
+
+    if (currentId.length === 0) {
+      const assignedId = createNoteLocalIntegralBlockId(usedBlockIds);
+      usedBlockIds.add(assignedId);
+      normalizedBlock = {
+        ...normalizedBlock,
+        id: assignedId
+      };
+    }
 
     if (normalizedBlock === parsed.block) {
       return fullMatch;
@@ -183,14 +192,12 @@ export function toIntegralCodeBlock(content: string): string {
 
 export function renderIntegralBlockBody(block: IntegralJsonBlock): JSX.Element {
   const inputEntries = Object.entries(block.inputs);
-  const outputEntries = Object.entries(block.outputs);
 
   return (
     <>
       <div className="integral-json-preview__stats">
         <StatCard label="Plugin" value={block.plugin} />
         <StatCard label="Inputs" value={`${inputEntries.length}`} />
-        <StatCard label="Outputs" value={`${outputEntries.length}`} />
       </div>
 
       <section className="integral-json-preview__section">
@@ -208,25 +215,6 @@ export function renderIntegralBlockBody(block: IntegralJsonBlock): JSX.Element {
             ))
           ) : (
             <span className="integral-json-preview__empty-chip">input なし</span>
-          )}
-        </div>
-      </section>
-
-      <section className="integral-json-preview__section">
-        <div className="integral-json-preview__section-header">
-          <span>Output Slots</span>
-          <span>{outputEntries.length > 0 ? "output refs" : "empty"}</span>
-        </div>
-
-        <div className="integral-json-preview__chips">
-          {outputEntries.length > 0 ? (
-            outputEntries.map(([slotName, datasetId]) => (
-              <span className="integral-json-preview__chip" key={`output-${slotName}`}>
-                {slotName}: {datasetId ?? "null"}
-              </span>
-            ))
-          ) : (
-            <span className="integral-json-preview__empty-chip">output なし</span>
           )}
         </div>
       </section>
@@ -273,7 +261,6 @@ function parseIntegralYamlSource(content: string): ParsedIntegralBlockSource | n
         "block-type": blockType,
         id: readOptionalString(parsed.id) ?? undefined,
         inputs: normalizeInputMap(parsed.in ?? parsed.inputs),
-        outputs: normalizeSlotReferenceMap(parsed.out ?? parsed.outputs),
         params:
           definition?.source === "external-plugin"
             ? rawParams
@@ -289,9 +276,12 @@ function parseIntegralYamlSource(content: string): ParsedIntegralBlockSource | n
 }
 
 function buildIntegralYamlDocument(block: IntegralBlockDocument): SimpleYamlObject {
-  const document: SimpleYamlObject = {
-    id: block.id ?? createBlockId()
-  };
+  const document: SimpleYamlObject = {};
+  const id = block.id?.trim();
+
+  if (id && id.length > 0) {
+    document.id = id;
+  }
 
   if (block.plugin === GENERAL_ANALYSIS_PLUGIN_ID) {
     document.run = block["block-type"];
@@ -306,10 +296,6 @@ function buildIntegralYamlDocument(block: IntegralBlockDocument): SimpleYamlObje
   if (Object.keys(block.params).length > 0) {
     document.params = block.params as SimpleYamlObject;
   }
-
-  document.out = Object.fromEntries(
-    Object.entries(block.outputs).map(([slotName, outputRef]) => [slotName, outputRef])
-  );
 
   return document;
 }
@@ -451,10 +437,6 @@ function normalizeSlotReferenceMap(value: unknown): Record<string, string | null
 
 function readOptionalString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-function createBlockId(): string {
-  return `BLK-${crypto.randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
 }
 
 function isJsonRecord(value: unknown): value is Record<string, unknown> {

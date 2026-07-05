@@ -69,7 +69,7 @@ const WORKSPACE_SCRIPT_EXCLUDED_DIRECTORY_NAMES = new Set([
   ".git",
   ".integral-sdk",
   ".packages",
-  ".store",
+  ".storage",
   "__pycache__",
   "coverage",
   "dist",

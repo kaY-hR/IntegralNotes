@@ -27,9 +27,9 @@ import {
 import type {
   ExecuteIntegralBlockResult,
   IntegralAssetCatalog,
-  IntegralBlockTypeDefinition,
-  UndoIntegralBlockResult
+  IntegralBlockTypeDefinition
 } from "../shared/integral";
+import { collectIntegralBlockIdsFromMarkdown } from "../shared/integral";
 import type {
   AiChatContextSummary,
   AiChatMessage,
@@ -49,7 +49,6 @@ import {
 import type { LinkPickerRankingSettings } from "../shared/appSettings";
 import type { WorkspaceEntry, WorkspaceSnapshot } from "../shared/workspace";
 import {
-  removeWorkspaceMarkdownReferences,
   resolveWorkspaceMarkdownTarget,
   toCanonicalWorkspaceTarget
 } from "../shared/workspaceLinks";
@@ -93,8 +92,15 @@ interface MilkdownEditorProps {
   relativePath: string;
   selectedEntryPaths: string[];
   toolbar?: ReactNode;
+  /** 自ノートの tray（note フォルダ）内ファイル。picker で最優先候補として扱う。 */
+  trayFiles?: readonly TrayFileSuggestionSource[];
   workspaceEntries: WorkspaceEntry[];
   workspaceRootName: string | null;
+}
+
+interface TrayFileSuggestionSource {
+  relativePath: string;
+  trayRelativePath: string;
 }
 
 interface WorkspaceFileSuggestion {
@@ -106,6 +112,7 @@ interface WorkspaceSuggestionRankingContext {
   completionKind: LinkCompletionState["kind"];
   pathHops: ReadonlyMap<string, number>;
   rankingSettings: LinkPickerRankingSettings;
+  trayPaths: ReadonlySet<string>;
 }
 
 const INTEGRAL_ERROR_BLOCK_LANGUAGE = "integral-error";
@@ -225,6 +232,7 @@ export function MilkdownEditor({
   relativePath,
   selectedEntryPaths,
   toolbar,
+  trayFiles = [],
   workspaceEntries,
   workspaceRootName
 }: MilkdownEditorProps): JSX.Element {
@@ -258,8 +266,9 @@ export function MilkdownEditor({
   const selectedEntryPathsRef = useRef<string[]>(selectedEntryPaths);
   const availableInlineActionsRef = useRef<InlineActionDefinition[]>([]);
   const workspaceFilesRef = useRef<WorkspaceFileSuggestion[]>(
-    collectWorkspaceFileSuggestions(workspaceEntries)
+    mergeTrayFileSuggestions(trayFiles, collectWorkspaceFileSuggestions(workspaceEntries))
   );
+  const trayPathSetRef = useRef<ReadonlySet<string>>(collectTrayPathSet(trayFiles));
   const workspaceEntriesRef = useRef<WorkspaceEntry[]>(workspaceEntries);
   const workspaceRootNameRef = useRef<string | null>(workspaceRootName);
   const [linkCompletion, setLinkCompletion] = useState<LinkCompletionState | null>(null);
@@ -334,10 +343,13 @@ export function MilkdownEditor({
   }, [isActive]);
 
   useEffect(() => {
-    const nextWorkspaceFiles = collectWorkspaceFileSuggestions(workspaceEntries);
-    workspaceFilesRef.current = nextWorkspaceFiles;
+    workspaceFilesRef.current = mergeTrayFileSuggestions(
+      trayFiles,
+      collectWorkspaceFileSuggestions(workspaceEntries)
+    );
+    trayPathSetRef.current = collectTrayPathSet(trayFiles);
     workspaceEntriesRef.current = workspaceEntries;
-  }, [workspaceEntries]);
+  }, [trayFiles, workspaceEntries]);
 
   useEffect(() => {
     selectedEntryPathsRef.current = selectedEntryPaths;
@@ -658,6 +670,7 @@ export function MilkdownEditor({
           const result = await window.integralNotes.saveNoteImage(
             {
               contentType: file.type,
+              notePath: relativePath,
               originalFileName: file.name
             },
             content
@@ -707,9 +720,10 @@ export function MilkdownEditor({
                     icon: INTEGRAL_BLOCK_MENU_ICON,
                     label: `${definition.title} (${definition.pluginDisplayName})`,
                     onRun: (ctx) => {
-                      const block = createInitialIntegralBlock(definition, {
-                        outputRoot: analysisResultDirectoryRef.current
-                      });
+                      const block = createInitialIntegralBlock(
+                        definition,
+                        collectIntegralBlockIdsFromMarkdown(editor?.getMarkdown() ?? "")
+                      );
                       const blockMarkdown = toIntegralCodeBlock(
                         serializeIntegralBlockContent(block)
                       );
@@ -737,7 +751,6 @@ export function MilkdownEditor({
       });
 
       installIntegralCodeBlockFeature(editor, {
-        getAnalysisResultDirectory: () => analysisResultDirectoryRef.current,
         getWorkspaceEntries: () => workspaceEntriesRef.current,
         onExecuteBlockError: ({ errorMessage }) => {
           onWorkspaceLinkErrorRef.current(errorMessage);
@@ -760,41 +773,6 @@ export function MilkdownEditor({
           lastSyncedMarkdownRef.current = nextMarkdown;
           onChangeRef.current(nextMarkdown);
           queueMarkdownAutoSave(nextMarkdown, "integral-block-run");
-
-          if (result.updatedReferenceFiles.length > 0) {
-            onWorkspaceFilesUpdatedRef.current?.(
-              result.updatedReferenceFiles,
-              "共有 data-note を更新しました"
-            );
-          }
-        },
-        onUndoBlockResult: ({ nextBlockSource, previousBlockSource, result }) => {
-          const nextMarkdown = applyIntegralUndoResultToMarkdown(
-            editor.getMarkdown(),
-            previousBlockSource,
-            nextBlockSource,
-            result
-          );
-
-          if (nextMarkdown === null) {
-            onWorkspaceLinkErrorRef.current("Undo 結果を現在のノートへ反映できませんでした。");
-            return;
-          }
-
-          editor?.editor.action((ctx) => {
-            replaceAll(nextMarkdown)(ctx);
-          });
-          lastSyncedMarkdownRef.current = nextMarkdown;
-          onChangeRef.current(nextMarkdown);
-
-          void window.integralNotes
-            .syncWorkspace()
-            .then((snapshot) => {
-              if (snapshot) {
-                onWorkspaceSnapshotChangedRef.current(snapshot, "解析 block を Undo しました");
-              }
-            })
-            .catch(() => {});
         },
         sourceNotePath: relativePath
       });
@@ -1042,6 +1020,7 @@ export function MilkdownEditor({
         completionState.query,
         {
           completionKind: completionState.kind,
+          trayPaths: trayPathSetRef.current,
           pathHops: relationPathHopsRef.current,
           rankingSettings: linkPickerRankingRef.current
         }
@@ -1145,6 +1124,7 @@ export function MilkdownEditor({
   const visibleSuggestions = linkCompletion
     ? getVisibleWorkspaceFileSuggestions(workspaceFilesRef.current, linkCompletion.query, {
         completionKind: linkCompletion.kind,
+        trayPaths: trayPathSetRef.current,
         pathHops: relationPathHops,
         rankingSettings: linkPickerRanking
       })
@@ -1802,10 +1782,6 @@ export function MilkdownEditor({
     });
 
     return (async () => {
-      const assetCatalog = await window.integralNotes
-        .getIntegralAssetCatalog()
-        .catch(() => undefined);
-
       editor.editor.action((ctx) => {
         const view = ctx.get(editorViewCtx);
         const from = Math.max(0, Math.min(position, view.state.doc.content.size));
@@ -1841,7 +1817,7 @@ export function MilkdownEditor({
         const insertedSlice = new Slice(parsedDocument.content, 0, 0);
         const transaction = view.state.tr.replaceRange(from, to, insertedSlice);
         const candidateMarkdown = ctx.get(serializerCtx)(transaction.doc);
-        const validation = validateMarkdownDocument(candidateMarkdown, { assetCatalog });
+        const validation = validateMarkdownDocument(candidateMarkdown, {});
 
         if (!validation.ok) {
           throw new Error(
@@ -1988,11 +1964,12 @@ export function MilkdownEditor({
     }
 
     const href = toCanonicalWorkspaceTarget(suggestion.relativePath);
+    const isTrayFile = trayPathSetRef.current.has(normalizeRelativePath(suggestion.relativePath));
 
     editor.editor.action((ctx) => {
       const view = ctx.get(editorViewCtx);
       const imageNode = imageSchema.type(ctx).create({
-        alt: "",
+        alt: isTrayFile ? suggestion.name : "",
         src: href,
         title: ""
       });
@@ -2069,9 +2046,10 @@ export function MilkdownEditor({
       }
     }
 
-    const block = createInitialIntegralBlock(definition, {
-      outputRoot: analysisResultDirectoryRef.current
-    });
+    const block = createInitialIntegralBlock(
+      definition,
+      collectIntegralBlockIdsFromMarkdown(editor.getMarkdown())
+    );
     const blockMarkdown = toIntegralCodeBlock(serializeIntegralBlockContent(block));
 
     editor.editor.action((ctx) => {
@@ -2577,6 +2555,32 @@ export function MilkdownEditor({
   );
 }
 
+function mergeTrayFileSuggestions(
+  trayFiles: readonly TrayFileSuggestionSource[],
+  suggestions: WorkspaceFileSuggestion[]
+): WorkspaceFileSuggestion[] {
+  if (trayFiles.length === 0) {
+    return suggestions;
+  }
+
+  const trayPaths = collectTrayPathSet(trayFiles);
+  const traySuggestions = trayFiles.map((file) => ({
+    name: file.trayRelativePath,
+    relativePath: file.relativePath
+  }));
+
+  return [
+    ...traySuggestions,
+    ...suggestions.filter(
+      (suggestion) => !trayPaths.has(normalizeRelativePath(suggestion.relativePath))
+    )
+  ];
+}
+
+function collectTrayPathSet(trayFiles: readonly TrayFileSuggestionSource[]): ReadonlySet<string> {
+  return new Set(trayFiles.map((file) => normalizeRelativePath(file.relativePath)));
+}
+
 function collectWorkspaceFileSuggestions(entries: WorkspaceEntry[]): WorkspaceFileSuggestion[] {
   const suggestions: WorkspaceFileSuggestion[] = [];
 
@@ -3044,10 +3048,17 @@ function getVisibleWorkspaceFileSuggestions(
       extensionRank: getWorkspaceSuggestionExtensionRank(suggestion, rankingContext),
       graphHop: getWorkspaceSuggestionGraphHop(suggestion, rankingContext.pathHops),
       score: scoreWorkspaceSuggestion(suggestion, normalizedQuery),
-      suggestion
+      suggestion,
+      trayRank: rankingContext.trayPaths.has(normalizeRelativePath(suggestion.relativePath))
+        ? 0
+        : 1
     }))
     .filter((entry) => entry.score < Number.POSITIVE_INFINITY)
     .sort((left, right) => {
+      if (left.trayRank !== right.trayRank) {
+        return left.trayRank - right.trayRank;
+      }
+
       if (left.graphHop !== right.graphHop) {
         return left.graphHop - right.graphHop;
       }
@@ -3401,49 +3412,6 @@ function applyIntegralExecutionResultToMarkdown(
   );
 
   return hasReplaced ? nextMarkdown : null;
-}
-
-function applyIntegralUndoResultToMarkdown(
-  markdown: string,
-  previousBlockSource: string,
-  nextBlockSource: string,
-  result: UndoIntegralBlockResult
-): string | null {
-  const normalizedPreviousBlockSource = normalizeMarkdownForComparison(previousBlockSource);
-  const previousBlockId =
-    parseIntegralBlockSource(INTEGRAL_BLOCK_LANGUAGE, previousBlockSource)?.block.id?.trim() ?? "";
-  const nextBlockMarkdown = toIntegralCodeBlock(nextBlockSource);
-  let hasReplaced = false;
-
-  const replacedMarkdown = markdown.replace(
-    INTEGRAL_BLOCK_WITH_OPTIONAL_ERROR_PATTERN,
-    (fullMatch, _blockMarkdown, blockSource) => {
-      if (hasReplaced) {
-        return fullMatch;
-      }
-
-      const rawBlockSource = typeof blockSource === "string" ? blockSource : "";
-      const parsed = parseIntegralBlockSource(INTEGRAL_BLOCK_LANGUAGE, rawBlockSource);
-      const parsedBlockId = parsed?.block.id?.trim() ?? "";
-      const matchesById =
-        previousBlockId.length > 0 && parsedBlockId.length > 0 && parsedBlockId === previousBlockId;
-      const matchesBySource =
-        normalizeMarkdownForComparison(rawBlockSource) === normalizedPreviousBlockSource;
-
-      if (!matchesById && !matchesBySource) {
-        return fullMatch;
-      }
-
-      hasReplaced = true;
-      return nextBlockMarkdown;
-    }
-  );
-
-  if (!hasReplaced) {
-    return null;
-  }
-
-  return removeWorkspaceMarkdownReferences(replacedMarkdown, result.removedReferencePaths);
 }
 
 function normalizeMarkdownForComparison(value: string): string {

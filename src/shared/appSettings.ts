@@ -96,8 +96,8 @@ function normalizeWorkspaceDirectory(
     throw new Error(`${label}の path が不正です。`);
   }
 
-  if (segments[0]?.toLowerCase() === ".store") {
-    throw new Error(".store 配下は system 管理領域のため指定できません。");
+  if (segments[0]?.toLowerCase() === ".storage") {
+    throw new Error(".storage 配下は system 管理領域のため指定できません。");
   }
 
   return `\\${segments.join("\\")}`;

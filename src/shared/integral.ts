@@ -3,19 +3,13 @@ import type {
   PluginActionContribution,
   ResolvedPluginViewer
 } from "./plugins";
-import {
-  DEFAULT_ANALYSIS_RESULT_DIRECTORY,
-  toAnalysisResultDirectoryRelativePath
-} from "./appSettings";
 
 export interface IntegralSlotDefinition {
   autoInsertToWorkNote?: boolean;
   datatype?: string;
-  embedToSharedNote?: boolean;
   extension?: string;
   extensions?: string[];
   name: string;
-  shareNoteWithInput?: string;
 }
 
 export type IntegralParamPrimitiveType = "boolean" | "integer" | "number" | "string";
@@ -51,7 +45,6 @@ export interface IntegralBlockDocument extends Record<string, unknown> {
   "block-type": string;
   id?: string;
   inputs: Record<string, string | null>;
-  outputs: Record<string, string | null>;
   params: Record<string, unknown>;
   plugin: string;
 }
@@ -193,31 +186,40 @@ export interface ExecuteIntegralBlockRequest {
   sourceNotePath?: string | null;
 }
 
-export interface ExecuteIntegralBlockResult {
-  block: IntegralBlockDocument;
-  createdDatasets: IntegralDatasetSummary[];
-  executionLogMarkdownTarget?: string | null;
+export interface IntegralBlockRunRecord {
+  blockId: string;
+  blockType: string;
   finishedAt: string;
-  logLines: string[];
+  inputs: Record<string, string | null>;
+  outputs: Record<string, string | null>;
+  params: Record<string, unknown>;
+  plugin: string;
+  runDirectoryPath: string;
+  runId: string;
   startedAt: string;
   status: "error" | "success";
   summary: string;
-  updatedReferenceFiles: string[];
+}
+
+export interface ExecuteIntegralBlockResult {
+  block: IntegralBlockDocument;
+  executionLogMarkdownTarget?: string | null;
+  finishedAt: string;
+  logLines: string[];
+  run: IntegralBlockRunRecord | null;
+  startedAt: string;
+  status: "error" | "success";
+  summary: string;
   workNoteMarkdownToAppend: string | null;
 }
 
-export interface UndoIntegralBlockRequest {
-  block: IntegralBlockDocument;
+export interface ListIntegralNoteRunsRequest {
+  notePath: string;
 }
 
-export interface UndoIntegralBlockResult {
-  deletedRelativePaths: string[];
-  removedReferencePaths: string[];
-  updatedReferenceFiles: string[];
+export interface ListIntegralNoteRunsResult {
+  runs: IntegralBlockRunRecord[];
 }
-
-const DEFAULT_OUTPUT_DIRECTORY = "/Data";
-const OUTPUT_PATH_SUFFIX_BASE = 36 ** 3;
 
 export function normalizeIntegralSlotExtension(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
@@ -269,111 +271,65 @@ export function isIntegralBundleExtension(value: string | null | undefined): boo
   return normalizeIntegralSlotExtension(value) === ".idts";
 }
 
-export function createIntegralOutputPathRandomSuffix(): string {
-  return Math.floor(Math.random() * OUTPUT_PATH_SUFFIX_BASE)
-    .toString(36)
-    .padStart(3, "0")
-    .toUpperCase();
-}
+const NOTE_LOCAL_BLOCK_ID_PATTERN = /^B(\d+)$/u;
 
-export function createIntegralBlockId(): string {
-  const random =
-    typeof globalThis.crypto?.randomUUID === "function"
-      ? globalThis.crypto.randomUUID()
-      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+export function createNoteLocalIntegralBlockId(existingIds: Iterable<string>): string {
+  const used = new Set<string>();
+  let maxSequence = 0;
 
-  return `BLK-${random.replaceAll("-", "").slice(0, 8).toUpperCase()}`;
-}
+  for (const rawId of existingIds) {
+    const id = rawId.trim();
 
-export interface CreateDefaultIntegralOutputPathOptions {
-  analysisDisplayName?: string | null;
-  outputRoot?: string | null;
-  timestamp?: Date | string | null;
-}
+    if (id.length === 0) {
+      continue;
+    }
 
-export function createDefaultIntegralOutputPath(
-  slot: IntegralSlotDefinition,
-  suffix = "",
-  options: CreateDefaultIntegralOutputPathOptions = {}
-): string {
-  const extension = getIntegralSlotPrimaryExtension(slot, ".idts") ?? ".idts";
-  const normalizedSuffix = suffix.trim().replace(/^_+/u, "");
-  const suffixSegment = normalizedSuffix.length > 0 ? `_${normalizedSuffix}` : "";
+    used.add(id);
+    const match = NOTE_LOCAL_BLOCK_ID_PATTERN.exec(id);
 
-  if (isIntegralBundleExtension(extension)) {
-    const outputRoot = normalizeDefaultOutputRoot(
-      options.outputRoot ?? DEFAULT_ANALYSIS_RESULT_DIRECTORY
-    );
-    const displayStem = sanitizeOutputPathStem(options.analysisDisplayName ?? slot.name) || "analysis";
-    const timestamp = formatIntegralOutputTimestamp(options.timestamp ?? new Date());
-    return `${outputRoot}/${displayStem}_${timestamp}${suffixSegment}`;
+    if (match) {
+      maxSequence = Math.max(maxSequence, Number.parseInt(match[1] ?? "0", 10));
+    }
   }
 
-  const stem = slot.name.trim().length > 0 ? slot.name.trim() : "output";
-  return `${DEFAULT_OUTPUT_DIRECTORY}/${stem}${suffixSegment}${extension}`;
+  let candidateSequence = maxSequence + 1;
+  let candidate = `B${candidateSequence}`;
+
+  while (used.has(candidate)) {
+    candidateSequence += 1;
+    candidate = `B${candidateSequence}`;
+  }
+
+  return candidate;
 }
 
-export function createDefaultIntegralOutputPathWithRandomSuffix(
-  slot: IntegralSlotDefinition,
-  options: CreateDefaultIntegralOutputPathOptions = {}
-): string {
-  return createDefaultIntegralOutputPath(
-    slot,
-    createIntegralOutputPathRandomSuffix(),
-    options
-  );
+export function collectIntegralBlockIdsFromMarkdown(markdown: string): string[] {
+  const ids: string[] = [];
+  const pattern = /```[^\r\n`]*\r?\n([\s\S]*?)\r?\n```/gu;
+
+  for (const match of markdown.matchAll(pattern)) {
+    const body = match[1] ?? "";
+    const idMatch = /^id:\s*([^\s#]+)\s*(?:#.*)?$/mu.exec(body);
+
+    if (idMatch?.[1]) {
+      ids.push(idMatch[1].trim());
+    }
+  }
+
+  return ids;
 }
 
 export function createInitialIntegralBlock(
   definition: IntegralBlockTypeDefinition,
-  outputOptions: CreateDefaultIntegralOutputPathOptions = {}
+  existingBlockIds: Iterable<string> = []
 ): IntegralBlockDocument {
-  const defaultOutputOptions = {
-    ...outputOptions,
-    analysisDisplayName: outputOptions.analysisDisplayName ?? definition.title
-  };
-
   return {
     "block-type": definition.blockType,
-    id: createIntegralBlockId(),
+    id: createNoteLocalIntegralBlockId(existingBlockIds),
     inputs: Object.fromEntries(definition.inputSlots.map((slot) => [slot.name, null])),
-    outputs: Object.fromEntries(
-      definition.outputSlots.map((slot) => [
-        slot.name,
-        createDefaultIntegralOutputPathWithRandomSuffix(slot, defaultOutputOptions)
-      ])
-    ),
     params: createDefaultIntegralParams(definition.paramsSchema),
     plugin: definition.pluginId
   };
-}
-
-export function formatIntegralOutputTimestamp(value: Date | string): string {
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : "yyyyMMddHHmm";
-  }
-
-  const pad = (item: number): string => item.toString().padStart(2, "0");
-  return [
-    value.getFullYear().toString(),
-    pad(value.getMonth() + 1),
-    pad(value.getDate()),
-    pad(value.getHours()),
-    pad(value.getMinutes())
-  ].join("");
-}
-
-function normalizeDefaultOutputRoot(value: string): string {
-  return `/${toAnalysisResultDirectoryRelativePath(value)}`;
-}
-
-function sanitizeOutputPathStem(value: string | null | undefined): string {
-  return `${value ?? ""}`
-    .trim()
-    .replace(/[<>:"/\\|?*\u0000-\u001F]/gu, "_")
-    .replace(/\s+/gu, "_")
-    .replace(/[. ]+$/gu, "");
 }
 
 export function normalizeIntegralParamsSchema(value: unknown): IntegralParamsSchema | undefined {

@@ -42,6 +42,7 @@ import {
   toIntegralCodeBlock
 } from "../shared/integralBlockMarkdown";
 import {
+  collectIntegralBlockIdsFromMarkdown,
   createInitialIntegralBlock,
   normalizeIntegralParams,
   type IntegralBlockDocument,
@@ -2329,7 +2330,6 @@ function createPersistentWorkspaceTools(
         inputs: z.object({}).catchall(z.union([z.string(), z.null()])).optional(),
         insertAfterBlockId: z.string().optional(),
         markdownHeading: z.string().optional(),
-        outputs: z.object({}).catchall(z.union([z.string(), z.null()])).optional(),
         params: z.object({}).catchall(z.unknown()).optional(),
         pluginId: z.string().min(1),
         sourceNotePath: z.string().min(1)
@@ -2339,7 +2339,6 @@ function createPersistentWorkspaceTools(
         inputs,
         insertAfterBlockId,
         markdownHeading,
-        outputs,
         params,
         pluginId,
         sourceNotePath
@@ -2384,14 +2383,13 @@ function createPersistentWorkspaceTools(
           }
         }
 
+        const note = await workspaceService.readNote(relativePath);
         const block = createAgentInitialIntegralBlock(definition, {
+          existingBlockIds: collectIntegralBlockIdsFromMarkdown(note.content),
           inputs,
-          outputs,
-          outputRoot: null,
           params
         });
         const blockMarkdown = toIntegralCodeBlock(serializeIntegralBlockContent(block));
-        const note = await workspaceService.readNote(relativePath);
         const nextContent = insertIntegralBlockMarkdown(note.content, {
           blockMarkdown,
           insertAfterBlockId: insertAfterBlockId?.trim() || null,
@@ -2433,7 +2431,7 @@ function createPersistentWorkspaceTools(
 
     tools.runAnalysisBlock = tool({
       description:
-        "Execute an existing visible IntegralNotes itg-notes analysis block from a Markdown note by sourceNotePath and blockId. The tool runs the same executeIntegralBlock pipeline used by the UI, including runtime-plugin blocks such as shimadzu-lc/run-sequence. shimadzu-lc/run-sequence can operate real LC hardware through LabSolutions Sync, so run it only when the user has explicitly asked you to execute that specific LC trial or has clearly approved it. The tool replaces the block YAML with execution outputs, appends generated report/log embeds to the note, saves the note, and returns created datasets plus generated HTML report paths. Use renderWorkspaceDocument on returned htmlReportPaths when you need to inspect charts such as chromatograms.",
+        "Execute an existing visible IntegralNotes itg-notes analysis block from a Markdown note by sourceNotePath and blockId. The tool runs the same executeIntegralBlock pipeline used by the UI, including runtime-plugin blocks such as shimadzu-lc/run-sequence. shimadzu-lc/run-sequence can operate real LC hardware through LabSolutions Sync, so run it only when the user has explicitly asked you to execute that specific LC trial or has clearly approved it. Outputs are written into the note's hidden run folder (.storage/notes/<noteId>/runs/<runId>) automatically; do not specify output paths. The tool appends generated report/log embeds to the note, saves the note, and returns the run record plus generated HTML report paths. Use renderWorkspaceDocument on returned htmlReportPaths when you need to inspect charts such as chromatograms.",
       inputSchema: z.object({
         blockId: z.string().min(1),
         purpose: z.string().optional(),
@@ -2487,7 +2485,6 @@ function createPersistentWorkspaceTools(
               appendedMarkdownTargets,
               block: result.block,
               blockId,
-              createdDatasets: result.createdDatasets,
               executionStatus: result.status,
               finishedAt: result.finishedAt,
               htmlReportPaths,
@@ -2495,9 +2492,9 @@ function createPersistentWorkspaceTools(
               notePath: relativePath,
               noteSaved: false,
               purpose: purpose?.trim() ?? null,
+              run: result.run,
               startedAt: result.startedAt,
               summary: result.summary,
-              updatedReferenceFiles: result.updatedReferenceFiles,
               validationIssues: validation.issues,
               validationMessage: validation.message,
               validationStatus: "error" as const
@@ -2511,7 +2508,6 @@ function createPersistentWorkspaceTools(
             appendedMarkdownTargets,
             block: result.block,
             blockId,
-            createdDatasets: result.createdDatasets,
             executionStatus: result.status,
             finishedAt: result.finishedAt,
             htmlReportPaths,
@@ -2520,9 +2516,9 @@ function createPersistentWorkspaceTools(
             notePath: savedNote.relativePath,
             noteSaved: true,
             purpose: purpose?.trim() ?? null,
+            run: result.run,
             startedAt: result.startedAt,
             summary: result.summary,
-            updatedReferenceFiles: result.updatedReferenceFiles,
             validationStatus: "ok" as const
           };
         } catch (error) {
@@ -2532,11 +2528,11 @@ function createPersistentWorkspaceTools(
           return {
             appendedMarkdownTargets: [],
             blockId,
-            createdDatasets: [],
             errorMessage,
             errorStage,
             executionStatus: "error" as const,
             finishedAt: now,
+            run: null,
             htmlReportPaths: [],
             logLines: [errorMessage],
             notePath: relativePath,
@@ -3464,13 +3460,9 @@ function buildFallbackAssistantText(
 
 async function validateWorkspaceMarkdownWrite(
   content: string,
-  getIntegralWorkspaceService?: () => IntegralWorkspaceService | null
+  _getIntegralWorkspaceService?: () => IntegralWorkspaceService | null
 ): Promise<MarkdownWriteValidationFailure | null> {
-  const integralWorkspaceService = getIntegralWorkspaceService?.() ?? null;
-  const assetCatalog = integralWorkspaceService
-    ? await integralWorkspaceService.listAssetCatalog()
-    : undefined;
-  const validation = validateMarkdownDocument(content, { assetCatalog });
+  const validation = validateMarkdownDocument(content, {});
 
   if (validation.ok) {
     return null;
@@ -3588,15 +3580,12 @@ function normalizePackageBlockAliasValue(value: string): string {
 function createAgentInitialIntegralBlock(
   definition: IntegralBlockTypeDefinition,
   options: {
+    existingBlockIds?: Iterable<string>;
     inputs?: Record<string, string | null>;
-    outputRoot?: string | null;
-    outputs?: Record<string, string | null>;
     params?: Record<string, unknown>;
   }
 ): IntegralBlockDocument {
-  const block = createInitialIntegralBlock(definition, {
-    outputRoot: options.outputRoot ?? null
-  });
+  const block = createInitialIntegralBlock(definition, options.existingBlockIds ?? []);
   const rawParams = {
     ...block.params,
     ...(options.params ?? {})
@@ -3607,10 +3596,6 @@ function createAgentInitialIntegralBlock(
     inputs: {
       ...block.inputs,
       ...(options.inputs ?? {})
-    },
-    outputs: {
-      ...block.outputs,
-      ...(options.outputs ?? {})
     },
     params:
       definition.source === "external-plugin"

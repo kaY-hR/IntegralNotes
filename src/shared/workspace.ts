@@ -50,9 +50,9 @@ import type {
   IntegralAssetCatalog,
   IntegralDatasetInspection,
   IntegralManagedDataTrackingIssue,
-  ResolveIntegralManagedDataTrackingIssueRequest,
-  UndoIntegralBlockRequest,
-  UndoIntegralBlockResult
+  ListIntegralNoteRunsRequest,
+  ListIntegralNoteRunsResult,
+  ResolveIntegralManagedDataTrackingIssueRequest
 } from "./integral";
 import type {
   RelationGraphNeighborhood,
@@ -220,6 +220,8 @@ export interface SaveClipboardImageResult {
 
 export interface SaveNoteImageRequest {
   contentType?: string;
+  /** 添付先 note の workspace relative path。指定時は note フォルダへ保存する。 */
+  notePath?: string | null;
   originalFileName?: string;
 }
 
@@ -465,7 +467,9 @@ export interface IntegralNotesApi {
   executeIntegralBlock: (
     request: ExecuteIntegralBlockRequest
   ) => Promise<ExecuteIntegralBlockResult>;
-  undoIntegralBlock: (request: UndoIntegralBlockRequest) => Promise<UndoIntegralBlockResult>;
+  listIntegralNoteRuns: (
+    request: ListIntegralNoteRunsRequest
+  ) => Promise<ListIntegralNoteRunsResult>;
   executeIntegralAction: (
     request: ExecuteIntegralActionRequest
   ) => Promise<ExecuteIntegralActionResult>;

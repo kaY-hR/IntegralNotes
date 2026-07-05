@@ -1372,7 +1372,7 @@ interface ManagedDataTarget {
 }
 
 function createManagedDataNoteRelativePath(targetId: string): string {
-  return `.store/.integral/data-notes/${targetId.trim()}.md`;
+  return `.storage/data-notes/${targetId.trim()}.md`;
 }
 
 function findManagedDataTargetForPath(

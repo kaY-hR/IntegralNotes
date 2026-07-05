@@ -946,7 +946,7 @@ function collectIndexableNotePaths(entries: WorkspaceEntry[]): string[] {
 
         if (
           normalizedPath.toLowerCase().endsWith(".md") &&
-          !normalizedPath.toLowerCase().startsWith(".store/")
+          !normalizedPath.toLowerCase().startsWith(".storage/")
         ) {
           notePaths.push(normalizedPath);
         }

@@ -8,7 +8,7 @@ export interface WorkspaceFileWatcherEvent {
 
 const FLUSH_DELAY_MS = 250;
 const IGNORED_TOP_LEVEL_SEGMENTS = new Set([".git"]);
-const STRUCTURAL_SYNC_IGNORED_TOP_LEVEL_SEGMENTS = new Set([".git", ".store"]);
+const STRUCTURAL_SYNC_IGNORED_TOP_LEVEL_SEGMENTS = new Set([".git", ".storage"]);
 
 /**
  * Watches the workspace root and reports file changes regardless of who wrote

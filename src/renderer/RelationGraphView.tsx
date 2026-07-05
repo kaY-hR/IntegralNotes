@@ -821,7 +821,7 @@ function openRelationNode(
   }
 
   if (node.kind === "data-note" && node.noteTargetId) {
-    context.onOpenWorkspaceFile(`.store/.integral/data-notes/${node.noteTargetId}.md`);
+    context.onOpenWorkspaceFile(`.storage/data-notes/${node.noteTargetId}.md`);
     return;
   }
 

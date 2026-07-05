@@ -68,7 +68,6 @@ export function parseIntegralBlockSource(
         "block-type": blockType,
         id: readOptionalString(parsed.id) ?? undefined,
         inputs: normalizeSlotReferenceMap(parsed.in ?? parsed.inputs),
-        outputs: normalizeSlotReferenceMap(parsed.out ?? parsed.outputs),
         params: isRecord(parsed.params) ? (parsed.params as Record<string, unknown>) : {},
         plugin
       }
@@ -79,9 +78,12 @@ export function parseIntegralBlockSource(
 }
 
 export function serializeIntegralBlockContent(block: IntegralBlockDocument): string {
-  const document: SimpleYamlObject = {
-    id: block.id ?? createIntegralBlockId()
-  };
+  const document: SimpleYamlObject = {};
+  const id = block.id?.trim();
+
+  if (id && id.length > 0) {
+    document.id = id;
+  }
 
   if (block.plugin === GENERAL_ANALYSIS_PLUGIN_ID) {
     document.run = block["block-type"];
@@ -94,8 +96,6 @@ export function serializeIntegralBlockContent(block: IntegralBlockDocument): str
   if (Object.keys(block.params).length > 0) {
     document.params = toSimpleYamlObject(block.params);
   }
-
-  document.out = toSimpleYamlObject(block.outputs);
 
   return serializeSimpleYamlDocument(document);
 }
@@ -263,15 +263,6 @@ function toSimpleYamlValue(value: unknown): SimpleYamlValue {
   }
 
   return JSON.stringify(value);
-}
-
-function createIntegralBlockId(): string {
-  const random =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
-
-  return `BLK-${random.replaceAll("-", "").slice(0, 8).toUpperCase()}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

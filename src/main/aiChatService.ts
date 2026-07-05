@@ -50,11 +50,9 @@ import {
   type AiAgentStreamCallbacks
 } from "./aiAgentService";
 import {
-  createDefaultIntegralOutputPathWithRandomSuffix,
   createDefaultIntegralParams,
   type IntegralAssetCatalog,
-  type IntegralBlockDocument,
-  type IntegralBlockTypeDefinition
+  type IntegralBlockDocument
 } from "../shared/integral";
 import {
   formatMarkdownValidationIssues,
@@ -1136,11 +1134,7 @@ export class AiChatService {
       markdownCommitRange,
       markdownInsertionOffset
     });
-    const integralWorkspaceService = this.getIntegralWorkspaceService?.() ?? null;
-    const assetCatalog = integralWorkspaceService
-      ? await integralWorkspaceService.listAssetCatalog()
-      : undefined;
-    const validation = validateMarkdownDocument(candidateMarkdown, { assetCatalog });
+    const validation = validateMarkdownDocument(candidateMarkdown, {});
 
     if (validation.ok) {
       return { ok: true };
@@ -1226,19 +1220,14 @@ export class AiChatService {
 
     await this.workspaceService.syncWorkspace();
 
-    const [catalog, appSettings] = await Promise.all([
-      integralWorkspaceService.listAssetCatalog(),
-      this.appSettingsService.getSettings()
-    ]);
+    const catalog = await integralWorkspaceService.listAssetCatalog();
     const normalizedScriptPath = normalizeGeneratedScriptPath(scriptPath);
     const normalizedFunctionName = normalizeGeneratedFunctionName(functionName);
     const blockType = `${normalizedScriptPath}:${normalizedFunctionName}`;
 
     return {
       blockType,
-      markdown: createPythonBlockDraftMarkdown(catalog, blockType, {
-        outputRoot: appSettings.analysisResultDirectory
-      })
+      markdown: createPythonBlockDraftMarkdown(catalog, blockType)
     };
   }
 
@@ -1832,7 +1821,7 @@ function buildInlineActionInstructions(
       ? "- For Python analysis blocks, save or identify the .py callable, call createPythonBlockDraft, edit the returned Markdown draft as needed, then commit it with insertMarkdownAtCursor."
       : "- createPythonBlockDraft is not available in this action.",
     action.canCreatePythonBlockDraft
-      ? "- New or amended Python analysis scripts must be in visible workspace paths, normally scripts/ai_blocks/. Do not create or insert generated block scripts under hidden/system folders such as .packages, .integral-sdk, .store, .inline-action, .codex, or .claude. If starting from a package script, copy or adapt it into a visible script path."
+      ? "- New or amended Python analysis scripts must be in visible workspace paths, normally scripts/ai_blocks/. Do not create or insert generated block scripts under hidden/system folders such as .packages, .integral-sdk, .storage, .inline-action, .codex, or .claude. If starting from a package script, copy or adapt it into a visible script path."
       : "",
     action.canInsertMarkdown
       ? "- insertMarkdownAtCursor validates the full candidate Markdown document. If it returns a validation error, revise the Markdown and call it again."
@@ -2094,7 +2083,7 @@ const FALLBACK_INLINE_ACTIONS: readonly InlineActionDefinition[] = [
     systemPrompt: [
       "You are creating a new Python analysis block for IntegralNotes.",
       "Prefer creating a Python file when implementation is needed, then create a Python block draft and insert the final Markdown.",
-      "Save new analysis block scripts in visible workspace paths, normally scripts/ai_blocks/. Do not create or insert generated block scripts under hidden/system folders such as .packages, .integral-sdk, .store, .inline-action, .codex, or .claude.",
+      "Save new analysis block scripts in visible workspace paths, normally scripts/ai_blocks/. Do not create or insert generated block scripts under hidden/system folders such as .packages, .integral-sdk, .storage, .inline-action, .codex, or .claude.",
       "If you use a package-provided script under .packages as a reference, copy or adapt it into a visible script path and insert the visible copy.",
       "If one logical input slot needs multiple files or directories, model it as a .idts dataset input by declaring extensions=[\".idts\"] and using the SDK dataset helpers.",
       "Write inputs and outputs slot objects as literal Python dictionaries; do not use dict(...), variables, helper functions, or class instances for slot definitions.",
@@ -2117,7 +2106,7 @@ const FALLBACK_INLINE_ACTIONS: readonly InlineActionDefinition[] = [
       "You are amending an existing Python analysis block for IntegralNotes.",
       "Identify the existing block, script path, and function from the current note context or the user's instruction.",
       "Modify the existing workspace Python file when needed, then create a Python block draft and insert the amended final Markdown.",
-      "Save new or amended analysis block scripts in visible workspace paths, normally scripts/ai_blocks/. Do not create, modify, or insert generated block scripts under hidden/system folders such as .packages, .integral-sdk, .store, .inline-action, .codex, or .claude.",
+      "Save new or amended analysis block scripts in visible workspace paths, normally scripts/ai_blocks/. Do not create, modify, or insert generated block scripts under hidden/system folders such as .packages, .integral-sdk, .storage, .inline-action, .codex, or .claude.",
       "If the existing block points to a package script under .packages and behavior must change, copy or adapt it into a visible script path and insert the visible copy instead of editing the package import.",
       "If one logical input slot needs multiple files or directories, model it as a .idts dataset input by declaring extensions=[\".idts\"] and using the SDK dataset helpers.",
       "Write inputs and outputs slot objects as literal Python dictionaries; do not use dict(...), variables, helper functions, or class instances for slot definitions.",
@@ -2392,8 +2381,7 @@ function parseMetadataList(value: string | undefined): string[] | undefined {
 
 function createPythonBlockDraftMarkdown(
   catalog: IntegralAssetCatalog,
-  blockType: string,
-  options: { outputRoot: string | null }
+  blockType: string
 ): string {
   const definition =
     catalog.blockTypes.find(
@@ -2405,53 +2393,40 @@ function createPythonBlockDraftMarkdown(
     return toIntegralCodeBlock(
       serializeIntegralBlockContent({
         "block-type": blockType,
-        id: createIntegralBlockId(),
         inputs: {},
-        outputs: {},
         params: {},
         plugin: GENERAL_ANALYSIS_PLUGIN_ID
       })
     );
   }
 
-  return toIntegralCodeBlock(serializeIntegralBlockContent(createInitialIntegralBlock(definition, options)));
-}
-
-function createInitialIntegralBlock(
-  definition: IntegralBlockTypeDefinition,
-  options: { outputRoot: string | null }
-): IntegralBlockDocument {
-  return {
-    "block-type": definition.blockType,
-    id: createIntegralBlockId(),
-    inputs: Object.fromEntries(definition.inputSlots.map((slot) => [slot.name, null])),
-    outputs: Object.fromEntries(
-      definition.outputSlots.map((slot) => [
-        slot.name,
-        createDefaultIntegralOutputPathWithRandomSuffix(slot, {
-          analysisDisplayName: definition.title,
-          outputRoot: options.outputRoot
-        })
-      ])
-    ),
-    params: createDefaultIntegralParams(definition.paramsSchema),
-    plugin: definition.pluginId
-  };
+  return toIntegralCodeBlock(
+    serializeIntegralBlockContent({
+      "block-type": definition.blockType,
+      inputs: Object.fromEntries(definition.inputSlots.map((slot) => [slot.name, null])),
+      params: createDefaultIntegralParams(definition.paramsSchema),
+      plugin: definition.pluginId
+    })
+  );
 }
 
 function serializeIntegralBlockContent(block: IntegralBlockDocument): string {
-  const document: Record<string, unknown> = {
-    id: block.id ?? createIntegralBlockId(),
-    [block.plugin === GENERAL_ANALYSIS_PLUGIN_ID ? "run" : "use"]:
-      block.plugin === GENERAL_ANALYSIS_PLUGIN_ID ? block["block-type"] : `${block.plugin}/${block["block-type"]}`,
-    in: block.inputs
-  };
+  const document: Record<string, unknown> = {};
+  const id = block.id?.trim();
+
+  if (id && id.length > 0) {
+    document.id = id;
+  }
+
+  document[block.plugin === GENERAL_ANALYSIS_PLUGIN_ID ? "run" : "use"] =
+    block.plugin === GENERAL_ANALYSIS_PLUGIN_ID
+      ? block["block-type"]
+      : `${block.plugin}/${block["block-type"]}`;
+  document.in = block.inputs;
 
   if (Object.keys(block.params).length > 0) {
     document.params = block.params;
   }
-
-  document.out = block.outputs;
 
   return serializeSimpleYamlDocument(document);
 }
@@ -2503,13 +2478,6 @@ function serializeYamlScalar(value: unknown): string {
   }
 
   return quoteYamlString(typeof value === "string" ? value : JSON.stringify(value));
-}
-
-function createIntegralBlockId(): string {
-  return `BLK-${Date.now().toString(36).toUpperCase()}${Math.random()
-    .toString(36)
-    .slice(2, 6)
-    .toUpperCase()}`;
 }
 
 function createInlinePythonBlockTools(options: {
@@ -2678,7 +2646,7 @@ function buildPromptlessContinuationInstructions(
     normalizedUserId.length > 0
       ? `Configured IntegralNotes user ID: ${normalizedUserId}. For new datatype names, prefer the ${normalizedUserId}/... namespace.`
       : "No IntegralNotes user ID is configured. For new datatype names, use concise descriptive names and prefer a namespace if the user provides one.",
-    "Python analysis block scripts must be saved in visible workspace paths, normally scripts/ai_blocks/. Do not save or insert generated scripts under hidden/system directories such as .packages, .integral-sdk, .store, .inline-action, .codex, or .claude.",
+    "Python analysis block scripts must be saved in visible workspace paths, normally scripts/ai_blocks/. Do not save or insert generated scripts under hidden/system directories such as .packages, .integral-sdk, .storage, .inline-action, .codex, or .claude.",
     "If a package script under .packages is useful, copy or adapt it into a visible script path and insert the visible copy.",
     ""
   );
@@ -2787,7 +2755,7 @@ function buildInlinePythonBlockInstructions(
     normalizedUserId.length > 0
       ? `Configured IntegralNotes user ID: ${normalizedUserId}. For new datatype names, prefer the ${normalizedUserId}/... namespace.`
       : "No IntegralNotes user ID is configured. For new datatype names, use concise descriptive names and prefer a namespace if the user provides one.",
-    "Python analysis block scripts must be saved in visible workspace paths, normally scripts/ai_blocks/. Do not save or insert generated scripts under hidden/system directories such as .packages, .integral-sdk, .store, .inline-action, .codex, or .claude.",
+    "Python analysis block scripts must be saved in visible workspace paths, normally scripts/ai_blocks/. Do not save or insert generated scripts under hidden/system directories such as .packages, .integral-sdk, .storage, .inline-action, .codex, or .claude.",
     "If a package script under .packages is useful, copy or adapt it into a visible script path and insert the visible copy.",
     ""
   );
@@ -2875,7 +2843,7 @@ async function readImplementIntegralBlockSkillPrompt(workspaceRootPath: string):
   return [
     "Use from integral import integral_block.",
     "The integral SDK lives under the hidden .integral-sdk/python/ import root and is system-managed. Do not create or modify files under .integral-sdk when implementing a block.",
-    "New or amended analysis block scripts must live in visible workspace paths, normally scripts/ai_blocks/. Do not create or insert generated block scripts under hidden/system folders such as .packages, .integral-sdk, .store, .inline-action, .codex, or .claude.",
+    "New or amended analysis block scripts must live in visible workspace paths, normally scripts/ai_blocks/. Do not create or insert generated block scripts under hidden/system folders such as .packages, .integral-sdk, .storage, .inline-action, .codex, or .claude.",
     "If using a package-provided script under .packages as a reference, copy or adapt it into a visible script path and insert that visible copy.",
     "The decorator supports display_name, description, inputs, outputs, and params.",
     "Slot objects support name, extension/extensions, datatype, auto_insert_to_work_note, share_note_with_input, and embed_to_shared_note.",
@@ -2888,7 +2856,7 @@ async function readImplementIntegralBlockSkillPrompt(workspaceRootPath: string):
     "Decorator params is the source of truth. Do not rely on undeclared YAML params; schema-external params are removed by the app.",
     "If one logical input slot needs multiple files or directories, model it as a .idts dataset input by declaring extensions=[\".idts\"] and using the SDK dataset helpers.",
     "For an input slot that should accept a .idts dataset, always declare extensions=[\".idts\"] in addition to any datatype. .idts is a bundle representation, not the datatype itself, and the input picker uses extensions for dataset candidates.",
-    "At runtime, .idts input slots receive the .idts manifest file path. Use integral.resolve_dataset_files(inputs[slotName]) to iterate member files, or integral.resolve_dataset_input(inputs[slotName]) when a readable materialized directory is needed. Do not parse .store metadata directly in block scripts.",
+    "At runtime, .idts input slots receive the .idts manifest file path. Use integral.resolve_dataset_files(inputs[slotName]) to iterate member files, or integral.resolve_dataset_input(inputs[slotName]) when a readable materialized directory is needed. Do not parse .storage metadata directly in block scripts.",
     "Do not group files with different roles or user intent into one .idts output just for convenience.",
     "Use .idts outputs only when multiple files of the same nature are generated as one set.",
     "When writing to a .idts output, treat outputs[slotName] as a directory path, preferably via integral.prepare_dataset_output(outputs[slotName]), and create the member files inside that directory. Do not create the .idts manifest yourself.",
@@ -3091,7 +3059,7 @@ function validateGeneratedScriptPathLocation(relativePath: string): string | nul
   return [
     "Python analysis block scripts must be saved in a visible workspace path.",
     `${relativePath} is under hidden/system path segment ${JSON.stringify(hiddenSegment)}.`,
-    "Use scripts/ai_blocks/ or another visible folder instead of .packages, .integral-sdk, .store, .inline-action, .codex, or .claude.",
+    "Use scripts/ai_blocks/ or another visible folder instead of .packages, .integral-sdk, .storage, .inline-action, .codex, or .claude.",
     "If the implementation started from a package script, copy or adapt it into a visible script path and insert that visible copy."
   ].join(" ");
 }

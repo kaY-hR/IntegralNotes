@@ -1181,7 +1181,7 @@ function toAssetPreviewTargetKey(target: IntegralAssetPreviewTarget): string {
 }
 
 function createManagedDataNoteRelativePath(targetId: string): string {
-  return `.store/.integral/data-notes/${targetId.trim()}.md`;
+  return `.storage/data-notes/${targetId.trim()}.md`;
 }
 
 async function proxyIntegralAssetPreviewImageUrl(url: string): Promise<string> {

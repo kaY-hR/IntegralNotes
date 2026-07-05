@@ -32,8 +32,8 @@ import type {
   CreateDatasetFromFileDialogRequest,
   CreateDatasetFromWorkspaceEntriesRequest,
   ExecuteIntegralBlockRequest,
-  ResolveIntegralManagedDataTrackingIssueRequest,
-  UndoIntegralBlockRequest
+  ListIntegralNoteRunsRequest,
+  ResolveIntegralManagedDataTrackingIssueRequest
 } from "../shared/integral";
 import { normalizeIntegralSlotExtensions } from "../shared/integral";
 import type {
@@ -1237,8 +1237,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle("integral:executeBlock", async (_event, request: ExecuteIntegralBlockRequest) =>
     getIntegralWorkspaceService().executeBlock(request)
   );
-  ipcMain.handle("integral:undoBlock", async (_event, request: UndoIntegralBlockRequest) =>
-    getIntegralWorkspaceService().undoBlock(request)
+  ipcMain.handle("integral:listNoteRuns", async (_event, request: ListIntegralNoteRunsRequest) =>
+    getIntegralWorkspaceService().listNoteRuns(request)
   );
   ipcMain.handle("plugins:getInstallRootPath", async () => getPluginRegistry().getInstallRootPath());
   ipcMain.handle("plugins:listInstalled", async () => getPluginRegistry().listInstalledPlugins());
@@ -1527,8 +1527,18 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle(
     "workspace:saveNoteImage",
-    async (_event, request: SaveNoteImageRequest, content: Uint8Array) =>
-      workspaceService.saveNoteImage(request, Buffer.from(content))
+    async (_event, request: SaveNoteImageRequest, content: Uint8Array) => {
+      const notePath = request.notePath?.trim();
+      const destinationDirectoryRelativePath = notePath
+        ? await getIntegralWorkspaceService()
+            .resolveNoteFolderPathForNote(notePath)
+            .catch(() => null)
+        : null;
+
+      return workspaceService.saveNoteImage(request, Buffer.from(content), {
+        destinationDirectoryRelativePath
+      });
+    }
   );
   ipcMain.handle("workspace:resolveFileUrl", async (_event, relativePath: string) =>
     workspaceService.resolveWorkspaceFileUrl(relativePath)

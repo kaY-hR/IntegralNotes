@@ -1,5 +1,3 @@
-import type { IntegralAssetCatalog } from "./integral";
-
 export type MarkdownValidationSeverity = "error" | "warning";
 
 export interface MarkdownValidationIssue {
@@ -16,7 +14,8 @@ export interface MarkdownValidationResult {
 }
 
 export interface MarkdownValidationContext {
-  assetCatalog?: IntegralAssetCatalog;
+  /** 現在の note が所有する note フォルダの workspace relative path（例: .storage/notes/FL-XXXX）。 */
+  ownNoteFolderPath?: string | null;
 }
 
 interface ScalarReference {
@@ -25,21 +24,14 @@ interface ScalarReference {
   value: string;
 }
 
-interface OutputReference extends ScalarReference {
-  blockIndex: number;
-  blockLine: number;
-  blockId: string | null;
-  slotName: string;
-}
-
 interface ParsedIntegralBlock {
   blockIndex: number;
   id: ScalarReference | null;
-  outputs: OutputReference[];
   startLine: number;
 }
 
 const INTEGRAL_BLOCK_LANGUAGE = "itg-notes";
+const NOTE_FOLDER_TARGET_PATTERN = /\[[^\]\r\n]*\]\((\/?\.storage\/notes\/[^)\r\n]+)\)/gu;
 
 export function validateMarkdownDocument(
   markdown: string,
@@ -48,7 +40,7 @@ export function validateMarkdownDocument(
   const blocks = parseIntegralBlocks(markdown);
   const issues = [
     ...validateDuplicateBlockIds(blocks),
-    ...validateDuplicateExecutedOutputs(blocks, context.assetCatalog)
+    ...validateForeignNoteFolderReferences(markdown, context.ownNoteFolderPath)
   ];
 
   return {
@@ -99,7 +91,7 @@ function validateDuplicateBlockIds(
         message: [
           `解析ブロックの識別情報が重複しています: ${normalizedId}`,
           `最初の出現は ${first.line}:${first.column} です。`,
-          "ブロックをコピーして使う場合は、コピー側の `id:` 行を削除し、`out:` に入っている実行済み出力IDを `null` または新しい出力先パスに戻してください。"
+          "ブロックをコピーして使う場合は、コピー側の `id:` 行を削除してください。保存時に新しいIDが補完されます。"
         ].join(" "),
         severity: "error"
       });
@@ -112,61 +104,58 @@ function validateDuplicateBlockIds(
   return issues;
 }
 
-function validateDuplicateExecutedOutputs(
-  blocks: readonly ParsedIntegralBlock[],
-  assetCatalog: IntegralAssetCatalog | undefined
+function validateForeignNoteFolderReferences(
+  markdown: string,
+  ownNoteFolderPath: string | null | undefined
 ): MarkdownValidationIssue[] {
-  const executedOutputIds = collectManagedDataIds(assetCatalog);
-
-  if (executedOutputIds.size === 0) {
-    return [];
-  }
-
+  const normalizedOwnFolder = normalizeNoteFolderPath(ownNoteFolderPath);
   const issues: MarkdownValidationIssue[] = [];
-  const firstByOutputId = new Map<string, OutputReference>();
+  const lines = markdown.replace(/\r\n?/gu, "\n").split("\n");
 
-  for (const block of blocks) {
-    for (const output of block.outputs) {
-      if (!executedOutputIds.has(output.value)) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+
+    for (const match of line.matchAll(NOTE_FOLDER_TARGET_PATTERN)) {
+      const rawTarget = match[1] ?? "";
+      const targetFolder = extractNoteFolderPath(rawTarget);
+
+      if (!targetFolder) {
         continue;
       }
 
-      const first = firstByOutputId.get(output.value);
-
-      if (first) {
-        issues.push({
-          code: "duplicate-integral-output-id",
-          column: output.column,
-          line: output.line,
-          message: [
-            `解析ブロックの実行済み出力IDが重複しています: ${output.value}`,
-            `最初の出現は ${first.line}:${first.column} です。`,
-            "ブロックをコピーして使う場合は、コピー側の `out:` に入っている実行済み出力IDを `null` または新しい出力先パスに戻してください。"
-          ].join(" "),
-          severity: "error"
-        });
+      if (normalizedOwnFolder && targetFolder === normalizedOwnFolder) {
         continue;
       }
 
-      firstByOutputId.set(output.value, output);
+      issues.push({
+        code: "foreign-note-folder-reference",
+        column: (match.index ?? 0) + 1,
+        line: index + 1,
+        message: [
+          `他のノートの note フォルダ内ファイルを参照しています: ${rawTarget}`,
+          "note フォルダは所有ノートだけが参照できます。使いたい場合は、自分のノートのトレイへコピーしてから参照してください。"
+        ].join(" "),
+        severity: "error"
+      });
     }
   }
 
   return issues;
 }
 
-function collectManagedDataIds(assetCatalog: IntegralAssetCatalog | undefined): Set<string> {
-  const ids = new Set<string>();
-
-  for (const managedFile of assetCatalog?.managedFiles ?? []) {
-    ids.add(managedFile.id);
+function normalizeNoteFolderPath(value: string | null | undefined): string | null {
+  if (typeof value !== "string") {
+    return null;
   }
 
-  for (const dataset of assetCatalog?.datasets ?? []) {
-    ids.add(dataset.datasetId);
-  }
+  const trimmed = value.trim().replace(/^\/+/u, "").replace(/\/+$/u, "");
+  return trimmed.length > 0 ? trimmed.toLowerCase() : null;
+}
 
-  return ids;
+function extractNoteFolderPath(target: string): string | null {
+  const normalized = target.trim().replace(/^\/+/u, "");
+  const match = /^(\.storage\/notes\/[^/\r\n]+)/iu.exec(normalized);
+  return match?.[1]?.toLowerCase() ?? null;
 }
 
 function parseIntegralBlocks(markdown: string): ParsedIntegralBlock[] {
@@ -208,20 +197,10 @@ function parseIntegralBlockSource(
   blockIndex: number
 ): ParsedIntegralBlock {
   const id = readTopLevelScalar(sourceLines, sourceStartLine, "id");
-  const blockId = id?.value ?? null;
 
   return {
     blockIndex,
     id,
-    outputs: readTopLevelScalarMap(sourceLines, sourceStartLine, ["out", "outputs"]).map(
-      (entry) => ({
-        ...entry,
-        blockId,
-        blockIndex,
-        blockLine: sourceStartLine,
-        slotName: entry.key
-      })
-    ),
     startLine: sourceStartLine
   };
 }
@@ -258,61 +237,6 @@ function readTopLevelScalar(
   }
 
   return null;
-}
-
-function readTopLevelScalarMap(
-  lines: readonly string[],
-  sourceStartLine: number,
-  keys: readonly string[]
-): Array<ScalarReference & { key: string }> {
-  const entries: Array<ScalarReference & { key: string }> = [];
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const rawLine = lines[index] ?? "";
-
-    if (isIgnorableYamlLine(rawLine) || countIndent(rawLine) !== 0) {
-      continue;
-    }
-
-    const section = parseYamlKeyValue(rawLine);
-
-    if (!section || !keys.includes(section.key)) {
-      continue;
-    }
-
-    for (let childIndex = index + 1; childIndex < lines.length; childIndex += 1) {
-      const childLine = lines[childIndex] ?? "";
-
-      if (isIgnorableYamlLine(childLine)) {
-        continue;
-      }
-
-      if (countIndent(childLine) === 0) {
-        break;
-      }
-
-      const child = parseYamlKeyValue(childLine);
-
-      if (!child) {
-        continue;
-      }
-
-      const value = parseYamlScalarString(child.rawValue);
-
-      if (value === null) {
-        continue;
-      }
-
-      entries.push({
-        column: child.valueColumn,
-        key: child.key,
-        line: sourceStartLine + childIndex,
-        value
-      });
-    }
-  }
-
-  return entries;
 }
 
 function parseFenceOpening(line: string): { char: string; info: string; length: number } | null {

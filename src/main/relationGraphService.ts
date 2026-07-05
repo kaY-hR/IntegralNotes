@@ -57,8 +57,8 @@ type InitSqlJs = (config?: { locateFile?: (fileName: string) => string }) => Pro
 const initSqlJs = require("sql.js") as InitSqlJs;
 
 const RELATION_GRAPH_SCHEMA_VERSION = 2;
-const STORE_DIRECTORY = ".store";
-const STORE_METADATA_DIRECTORY = ".integral";
+const STORE_DIRECTORY = ".storage";
+const STORE_METADATA_DIRECTORY = "cache";
 const RELATION_INDEX_FILE_NAME = "relation-index.sqlite";
 const DATA_NOTE_DIRECTORY = "data-notes";
 const INTEGRAL_BLOCK_LANGUAGE = "itg-notes";
@@ -1834,7 +1834,7 @@ function relationIndexFilePath(rootPath: string): string {
 }
 
 function createDataNoteRelativePath(noteTargetId: string): string {
-  return `${STORE_DIRECTORY}/${STORE_METADATA_DIRECTORY}/${DATA_NOTE_DIRECTORY}/${noteTargetId}.md`;
+  return `${STORE_DIRECTORY}/${DATA_NOTE_DIRECTORY}/${noteTargetId}.md`;
 }
 
 function folderNodeId(relativePath: string): string {

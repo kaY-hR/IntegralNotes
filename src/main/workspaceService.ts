@@ -90,8 +90,8 @@ interface WorkspaceTemplateCopyStats {
 const execFileAsync = promisify(execFile);
 
 const DATA_DIRECTORY = "Data";
-const STORE_DIRECTORY = ".store";
-const STORE_METADATA_DIRECTORY = ".integral";
+const STORE_DIRECTORY = ".storage";
+const STORE_METADATA_DIRECTORY = "registry";
 const DATA_NOTE_DIRECTORY = "data-notes";
 const WORKSPACE_TEMPLATE_RESOURCE_DIRECTORY = "workspace-template";
 const WORKSPACE_TEMPLATE_DEVELOPMENT_DIRECTORY = "Notes";
@@ -220,7 +220,7 @@ export class WorkspaceService {
 
     await fs.mkdir(rootPath, { recursive: true });
     await Promise.all([
-      fs.mkdir(path.join(rootPath, STORE_DIRECTORY, STORE_METADATA_DIRECTORY, DATA_NOTE_DIRECTORY), {
+      fs.mkdir(path.join(rootPath, STORE_DIRECTORY, DATA_NOTE_DIRECTORY), {
         recursive: true
       }),
       fs.mkdir(path.join(rootPath, STORE_DIRECTORY, STORE_METADATA_DIRECTORY), { recursive: true })
@@ -796,12 +796,15 @@ export class WorkspaceService {
 
   async saveNoteImage(
     request: SaveNoteImageRequest,
-    content: Buffer
+    content: Buffer,
+    options: { destinationDirectoryRelativePath?: string | null } = {}
   ): Promise<SaveNoteImageResult> {
     this.getConfiguredRootPath();
     await this.ensureWorkspaceReady();
 
-    const destinationDirectoryPath = this.resolveWorkspacePath(DATA_DIRECTORY);
+    const destinationDirectoryPath = this.resolveWorkspacePath(
+      options.destinationDirectoryRelativePath?.trim() || DATA_DIRECTORY
+    );
     await fs.mkdir(destinationDirectoryPath, { recursive: true });
 
     const preferredFileName = createNoteImageFileName(
@@ -1379,7 +1382,7 @@ export class WorkspaceService {
 
   private async syncManagedDataNotesInternal(rootPath: string): Promise<void> {
     const metadataRootPath = path.join(rootPath, STORE_DIRECTORY, STORE_METADATA_DIRECTORY);
-    const dataNoteRootPath = path.join(metadataRootPath, DATA_NOTE_DIRECTORY);
+    const dataNoteRootPath = path.join(rootPath, STORE_DIRECTORY, DATA_NOTE_DIRECTORY);
     const [metadataEntries, existingNoteEntries] = await Promise.all([
       fs.readdir(metadataRootPath, { withFileTypes: true }),
       fs.readdir(dataNoteRootPath, { withFileTypes: true })
