@@ -472,6 +472,7 @@ export interface IntegralNotesApi {
   listIntegralNoteRuns: (
     request: ListIntegralNoteRunsRequest
   ) => Promise<ListIntegralNoteRunsResult>;
+  renderTrayThumbnail: (relativePath: string) => Promise<string>;
   promoteIntegralNoteArtifact: (
     request: PromoteIntegralNoteArtifactRequest
   ) => Promise<PromoteIntegralNoteArtifactResult>;

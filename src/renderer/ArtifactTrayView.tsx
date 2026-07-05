@@ -557,18 +557,21 @@ function TrayTileThumbnail({
 }): JSX.Element {
   const extension = name.includes(".") ? `.${name.split(".").pop()?.toLowerCase() ?? ""}` : "";
   const isImage = TRAY_IMAGE_EXTENSIONS.has(extension);
+  const isRenderable = extension === ".html" || extension === ".htm" || extension === ".md";
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isImage) {
+    if (isDirectory || (!isImage && !isRenderable)) {
       setThumbnailUrl(null);
       return;
     }
 
     let cancelled = false;
+    const load = isImage
+      ? window.integralNotes.resolveWorkspaceFileUrl(relativePath)
+      : window.integralNotes.renderTrayThumbnail(relativePath);
 
-    window.integralNotes
-      .resolveWorkspaceFileUrl(relativePath)
+    load
       .then((url) => {
         if (!cancelled) {
           setThumbnailUrl(url);
@@ -583,17 +586,19 @@ function TrayTileThumbnail({
     return () => {
       cancelled = true;
     };
-  }, [isImage, relativePath]);
+  }, [isDirectory, isImage, isRenderable, relativePath]);
 
   if (isDirectory) {
     return <span className="artifact-tray__thumb artifact-tray__thumb--folder">📁</span>;
   }
 
-  if (isImage && thumbnailUrl) {
+  if (thumbnailUrl) {
     return (
       <img
         alt=""
-        className="artifact-tray__thumb artifact-tray__thumb--image"
+        className={`artifact-tray__thumb ${
+          isImage ? "artifact-tray__thumb--image" : "artifact-tray__thumb--render"
+        }`}
         draggable={false}
         src={thumbnailUrl}
       />

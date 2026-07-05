@@ -4,6 +4,7 @@ import {
   clipboard,
   dialog,
   ipcMain,
+  nativeImage,
   shell,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -11,6 +12,7 @@ import {
   type WebContents
 } from "electron";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   cpSync,
@@ -1530,6 +1532,41 @@ function registerIpcHandlers(): void {
     }
 
     return workspaceService.savePngImage(request, image.toPNG());
+  });
+  ipcMain.handle("workspace:renderTrayThumbnail", async (_event, relativePath: string) => {
+    const absolutePath = workspaceService.getAbsolutePath(relativePath);
+    const stats = await fs.stat(absolutePath);
+    const cacheKey = `${createHash("sha1").update(relativePath.toLowerCase()).digest("hex").slice(0, 16)}-${Math.floor(stats.mtimeMs)}.png`;
+    const cacheDirectoryPath = workspaceService.getAbsolutePath(".storage/cache/thumbnails");
+    const cacheFilePath = path.join(cacheDirectoryPath, cacheKey);
+
+    try {
+      const cached = await fs.readFile(cacheFilePath);
+      return `data:image/png;base64,${cached.toString("base64")}`;
+    } catch {
+      // キャッシュ未生成
+    }
+
+    const rendered = await workspaceVisualRenderService.renderWorkspaceDocument(relativePath, {
+      waitMs: 400,
+      width: 480
+    });
+    let image = nativeImage.createFromBuffer(Buffer.from(rendered.base64Data, "base64"));
+    const size = image.getSize();
+    const cropHeight = Math.min(size.height, Math.round(size.width * 0.75));
+
+    if (cropHeight < size.height) {
+      image = image.crop({ height: cropHeight, width: size.width, x: 0, y: 0 });
+    }
+
+    if (size.width > 320) {
+      image = image.resize({ width: 320 });
+    }
+
+    const png = image.toPNG();
+    await fs.mkdir(cacheDirectoryPath, { recursive: true });
+    await fs.writeFile(cacheFilePath, png);
+    return `data:image/png;base64,${png.toString("base64")}`;
   });
   ipcMain.handle(
     "workspace:saveNoteImage",

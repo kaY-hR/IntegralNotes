@@ -132,6 +132,8 @@ const api: IntegralNotesApi = {
   uninstallPlugin: (pluginId) => ipcRenderer.invoke("plugins:uninstall", pluginId),
   executeIntegralBlock: (request) => ipcRenderer.invoke("integral:executeBlock", request),
   listIntegralNoteRuns: (request) => ipcRenderer.invoke("integral:listNoteRuns", request),
+  renderTrayThumbnail: (relativePath) =>
+    ipcRenderer.invoke("workspace:renderTrayThumbnail", relativePath),
   promoteIntegralNoteArtifact: (request) =>
     ipcRenderer.invoke("integral:promoteNoteArtifact", request),
   executeIntegralAction: (request) => ipcRenderer.invoke("integral:executeAction", request),
