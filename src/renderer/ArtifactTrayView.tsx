@@ -6,6 +6,18 @@ import type { WorkspaceEntry } from "../shared/workspace";
 const NOTE_RUNS_DIRECTORY = "runs";
 const STORAGE_NOTES_PREFIX = ".storage/notes";
 
+export const TRAY_ARTIFACT_DRAG_MIME = "application/x-integralnotes-tray-artifact";
+
+const TRAY_IMAGE_EXTENSIONS = new Set([
+  ".bmp",
+  ".gif",
+  ".jpeg",
+  ".jpg",
+  ".png",
+  ".svg",
+  ".webp"
+]);
+
 interface ArtifactTrayViewProps {
   noteId: string | null;
   notePath: string | null;
@@ -241,59 +253,80 @@ export function ArtifactTrayView({
     );
   }
 
-  const renderRow = (item: TrayFileItem, isDirectory = false): JSX.Element => (
-    <div className="artifact-tray__file" key={item.relativePath}>
-      <button
-        className="artifact-tray__file-open"
-        onClick={() => {
-          if (isDirectory) {
-            onRevealInFileManager(item.relativePath);
-          } else {
-            onOpenFile(item.relativePath);
+  const renderTile = (
+    item: TrayFileItem,
+    options: { isDirectory?: boolean; label?: string } = {}
+  ): JSX.Element => {
+    const isDirectory = options.isDirectory ?? false;
+    const label = options.label ?? item.trayRelativePath;
+
+    return (
+      <div
+        className="artifact-tray__tile"
+        draggable
+        key={item.relativePath}
+        onDragStart={(event) => {
+          if (!notePath) {
+            return;
           }
+
+          event.dataTransfer.effectAllowed = "copy";
+          event.dataTransfer.setData(
+            TRAY_ARTIFACT_DRAG_MIME,
+            JSON.stringify({
+              sourceNotePath: notePath,
+              sourceRelativePath: item.relativePath
+            })
+          );
+          event.dataTransfer.setData("text/plain", `/${item.relativePath}`);
         }}
-        title={`/${item.relativePath}`}
-        type="button"
+        title={`/${item.relativePath}\nExplorer へ drag & drop で昇格（copy）`}
       >
-        {isDirectory ? `${item.trayRelativePath}/` : item.trayRelativePath}
-      </button>
-      <div className="artifact-tray__file-actions">
         <button
-          className="artifact-tray__file-action"
+          className="artifact-tray__tile-body"
           onClick={() => {
-            void startPromote(item);
+            if (isDirectory) {
+              onRevealInFileManager(item.relativePath);
+            } else {
+              onOpenFile(item.relativePath);
+            }
           }}
-          title="workspace へ昇格（copy して managed data 登録）"
           type="button"
         >
-          ↑
+          <TrayTileThumbnail
+            isDirectory={isDirectory}
+            name={item.name}
+            relativePath={item.relativePath}
+          />
+          <span className="artifact-tray__tile-name">{isDirectory ? `${label}/` : label}</span>
         </button>
-        {!isDirectory ? (
+        <div className="artifact-tray__tile-actions">
           <button
             className="artifact-tray__file-action"
             onClick={() => {
-              copyEmbedMarkdown(item);
+              void startPromote(item);
             }}
-            title="embed 用 Markdown をコピー"
+            title="workspace へ昇格（copy して managed data 登録）"
             type="button"
           >
-            {copiedPath === item.relativePath ? "済" : "![]"}
+            ↑
           </button>
-        ) : null}
-        <button
-          className="artifact-tray__file-action"
-          onClick={() => {
-            onRevealInFileManager(item.relativePath);
-          }}
-          title="エクスプローラで表示"
-          type="button"
-        >
-          📁
-        </button>
+          {!isDirectory ? (
+            <button
+              className="artifact-tray__file-action"
+              onClick={() => {
+                copyEmbedMarkdown(item);
+              }}
+              title="embed 用 Markdown をコピー"
+              type="button"
+            >
+              {copiedPath === item.relativePath ? "済" : "!["}
+            </button>
+          ) : null}
+        </div>
       </div>
-    </div>
-  );
-  const renderFileRow = (item: TrayFileItem): JSX.Element => renderRow(item);
+    );
+  };
 
   return (
     <div className="artifact-tray">
@@ -355,7 +388,9 @@ export function ArtifactTrayView({
             <strong>ファイル</strong>
             <span>{rootFiles.length}</span>
           </div>
-          {rootFiles.map(renderFileRow)}
+          <div className="artifact-tray__grid">
+            {rootFiles.map((item) => renderTile(item, { label: item.name }))}
+          </div>
         </section>
       ) : null}
 
@@ -413,12 +448,23 @@ export function ArtifactTrayView({
 
                 {isExpanded ? (
                   <div className="artifact-tray__run-body">
-                    {section.directories.map((item) => renderRow(item, true))}
-                    {section.files.length > 0 ? (
-                      section.files.map(renderFileRow)
-                    ) : section.directories.length === 0 ? (
+                    {section.directories.length === 0 && section.files.length === 0 ? (
                       <p className="artifact-tray__placeholder">（ファイルなし）</p>
-                    ) : null}
+                    ) : (
+                      <div className="artifact-tray__grid">
+                        {section.directories.map((item) =>
+                          renderTile(item, {
+                            isDirectory: true,
+                            label: stripRunPrefix(item.trayRelativePath, section.runId)
+                          })
+                        )}
+                        {section.files.map((item) =>
+                          renderTile(item, {
+                            label: stripRunPrefix(item.trayRelativePath, section.runId)
+                          })
+                        )}
+                      </div>
+                    )}
                   </div>
                 ) : null}
               </div>
@@ -503,6 +549,74 @@ function findEntryByRelativePath(
   }
 
   return null;
+}
+
+function stripRunPrefix(trayRelativePath: string, runId: string): string {
+  const prefix = `${NOTE_RUNS_DIRECTORY}/${runId}/`;
+  return trayRelativePath.startsWith(prefix)
+    ? trayRelativePath.slice(prefix.length)
+    : trayRelativePath;
+}
+
+function TrayTileThumbnail({
+  isDirectory,
+  name,
+  relativePath
+}: {
+  isDirectory: boolean;
+  name: string;
+  relativePath: string;
+}): JSX.Element {
+  const extension = name.includes(".") ? `.${name.split(".").pop()?.toLowerCase() ?? ""}` : "";
+  const isImage = TRAY_IMAGE_EXTENSIONS.has(extension);
+  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isImage) {
+      setThumbnailUrl(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    window.integralNotes
+      .resolveWorkspaceFileUrl(relativePath)
+      .then((url) => {
+        if (!cancelled) {
+          setThumbnailUrl(url);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setThumbnailUrl(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isImage, relativePath]);
+
+  if (isDirectory) {
+    return <span className="artifact-tray__thumb artifact-tray__thumb--folder">📁</span>;
+  }
+
+  if (isImage && thumbnailUrl) {
+    return (
+      <img
+        alt=""
+        className="artifact-tray__thumb artifact-tray__thumb--image"
+        draggable={false}
+        src={thumbnailUrl}
+      />
+    );
+  }
+
+  return (
+    <span className="artifact-tray__thumb artifact-tray__thumb--ext">
+      {extension ? extension.slice(1).toUpperCase() : "FILE"}
+    </span>
+  );
 }
 
 function formatRunTimestamp(value: string): string {

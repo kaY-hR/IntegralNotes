@@ -54,7 +54,11 @@ import {
   validateMarkdownDocument
 } from "../shared/markdownValidation";
 import { ActivityBar, type ActivityBarItem } from "./ActivityBar";
-import { ArtifactTrayView, collectNoteTrayFiles } from "./ArtifactTrayView";
+import {
+  ArtifactTrayView,
+  collectNoteTrayFiles,
+  TRAY_ARTIFACT_DRAG_MIME
+} from "./ArtifactTrayView";
 import { DataRegistrationDialog } from "./DataRegistrationDialog";
 import { ExternalPluginSidebarView } from "./ExternalPluginSidebarView";
 import { FileTree, type FileTreeInlineEditorState } from "./FileTree";
@@ -178,7 +182,6 @@ interface OpenWorkspaceFileOptions {
 const MAIN_TABSET_ID = "editor-main";
 const BUILTIN_EXPLORER_SIDEBAR_VIEW_ID = "builtin:explorer";
 const BUILTIN_SEARCH_SIDEBAR_VIEW_ID = "builtin:search";
-const BUILTIN_TRAY_SIDEBAR_VIEW_ID = "builtin:tray";
 const WORKSPACE_TOOL_TAB_ID_PREFIX = "workspace-tool::";
 const MARKDOWN_EDITOR_WIDTH_STORAGE_KEY = "integralnotes.markdownEditorWidth";
 const EXPLORER_OPEN_TABS_HEIGHT_STORAGE_KEY = "integralnotes.explorerOpenTabsHeight";
@@ -218,6 +221,8 @@ interface SidebarViewDefinition {
   render: () => JSX.Element;
   title: string;
 }
+
+type NoteTrayMode = "both" | "editor-only" | "tray-only";
 
 function ExplorerVisibilityIcon({
   showHiddenEntries
@@ -266,16 +271,6 @@ function SearchSidebarIcon(): JSX.Element {
     <svg aria-hidden="true" className="activity-bar__icon-svg" viewBox="0 0 16 16">
       <circle cx="6.5" cy="6.5" r="3.75" />
       <path d="m9.4 9.4 4.1 4.1" />
-    </svg>
-  );
-}
-
-function TraySidebarIcon(): JSX.Element {
-  return (
-    <svg aria-hidden="true" className="activity-bar__icon-svg" viewBox="0 0 16 16">
-      <path d="M2 8.5V12h12V8.5" />
-      <path d="M2 8.5h3.4l1.1 1.6h3l1.1-1.6H14" />
-      <path d="M5.2 2.8h5.6v3.4" />
     </svg>
   );
 }
@@ -1259,6 +1254,7 @@ export function App(): JSX.Element {
   const [selectedEntryPath, setSelectedEntryPath] = useState("");
   const [selectedEntryPaths, setSelectedEntryPaths] = useState<Set<string>>(new Set());
   const [selectedTabId, setSelectedTabId] = useState<string | undefined>(undefined);
+  const [noteTrayModeByPath, setNoteTrayModeByPath] = useState<Record<string, NoteTrayMode>>({});
   const [lastFocusedWorkspaceTabPath, setLastFocusedWorkspaceTabPath] = useState<string | null>(null);
   const [pendingFocusedBlockByPath, setPendingFocusedBlockByPath] = useState<Record<string, string>>(
     {}
@@ -4102,19 +4098,53 @@ export function App(): JSX.Element {
 
   const handleDragOverEntry = (entry: WorkspaceEntry, event: ReactDragEvent<HTMLDivElement>): void => {
     const hasInternalPayload = event.dataTransfer.types.includes(TREE_DRAG_MIME);
+    const hasTrayPayload = event.dataTransfer.types.includes(TRAY_ARTIFACT_DRAG_MIME);
     const hasExternalFiles = hasExternalTransferFiles(event.dataTransfer);
 
-    if (!hasInternalPayload && !hasExternalFiles) {
+    if (!hasInternalPayload && !hasTrayPayload && !hasExternalFiles) {
       return;
     }
 
     event.preventDefault();
     const destinationPath = getEntryDirectoryPath(entry);
     setDropTargetPath(entry.relativePath);
-    event.dataTransfer.dropEffect = hasInternalPayload && !(event.ctrlKey || event.metaKey) ? "move" : "copy";
+    event.dataTransfer.dropEffect =
+      hasInternalPayload && !hasTrayPayload && !(event.ctrlKey || event.metaKey) ? "move" : "copy";
 
     if (destinationPath.length === 0 && entry.kind !== "directory") {
       setDropTargetPath(entry.relativePath);
+    }
+  };
+
+  const handleTrayArtifactDrop = (
+    payloadText: string,
+    destinationDirectoryPath: string
+  ): void => {
+    try {
+      const payload = JSON.parse(payloadText) as {
+        sourceNotePath?: string;
+        sourceRelativePath?: string;
+      };
+
+      if (!payload.sourceNotePath || !payload.sourceRelativePath) {
+        return;
+      }
+
+      void window.integralNotes
+        .promoteIntegralNoteArtifact({
+          destinationDirectoryPath,
+          destinationName: null,
+          sourceNotePath: payload.sourceNotePath,
+          sourceRelativePath: payload.sourceRelativePath
+        })
+        .then((result) => {
+          setStatusMessage(`/${result.promotedRelativePath} へ昇格しました`);
+        })
+        .catch((error) => {
+          setStatusMessage(toErrorMessage(error));
+        });
+    } catch {
+      // 不正な drag payload は無視する
     }
   };
 
@@ -4131,6 +4161,13 @@ export function App(): JSX.Element {
     const destinationDirectoryPath = getEntryDirectoryPath(entry);
 
     try {
+      const trayPayload = event.dataTransfer.getData(TRAY_ARTIFACT_DRAG_MIME);
+
+      if (trayPayload.length > 0) {
+        handleTrayArtifactDrop(trayPayload, destinationDirectoryPath);
+        return;
+      }
+
       if (event.dataTransfer.types.includes(TREE_DRAG_MIME)) {
         const payload = event.dataTransfer.getData(TREE_DRAG_MIME);
         const sourcePaths = collapseNestedSelection(JSON.parse(payload) as string[]);
@@ -4439,20 +4476,6 @@ export function App(): JSX.Element {
         </>
       );
 
-      if (tab.editorMode === "text") {
-        return (
-          <RawMarkdownEditor
-            editorStyle={markdownEditorWidthStyle}
-            isActive={selectedTabPath === relativePath}
-            onChange={(markdown) => {
-              updateTabContent(relativePath, markdown);
-            }}
-            toolbar={editorToolbar}
-            value={tab.content}
-          />
-        );
-      }
-
       const normalizeNoteFolderLookupPath = (value: string): string =>
         value.replace(/\\/gu, "/").replace(/^\/+/u, "").toLowerCase();
       const editorNoteId =
@@ -4464,8 +4487,22 @@ export function App(): JSX.Element {
       const editorTrayFiles = editorNoteId
         ? collectNoteTrayFiles(workspace?.entries ?? [], `.storage/notes/${editorNoteId}`)
         : [];
+      const trayMode: NoteTrayMode = noteTrayModeByPath[relativePath] ?? "editor-only";
+      const setTrayMode = (mode: NoteTrayMode): void => {
+        setNoteTrayModeByPath((current) => ({ ...current, [relativePath]: mode }));
+      };
 
-      return (
+      const editorElement = tab.editorMode === "text" ? (
+          <RawMarkdownEditor
+            editorStyle={markdownEditorWidthStyle}
+            isActive={selectedTabPath === relativePath}
+            onChange={(markdown) => {
+              updateTabContent(relativePath, markdown);
+            }}
+            toolbar={editorToolbar}
+            value={tab.content}
+          />
+      ) : (
         <MilkdownEditor
           focusedBlockId={pendingFocusedBlockByPath[relativePath] ?? null}
           initialValue={tab.content}
@@ -4513,6 +4550,80 @@ export function App(): JSX.Element {
           workspaceEntries={visibleWorkspaceEntries}
           workspaceRootName={workspace?.rootName ?? null}
         />
+      );
+
+      return (
+        <div className="note-tab-split">
+          {trayMode !== "tray-only" ? (
+            <div className="note-tab-split__editor">{editorElement}</div>
+          ) : null}
+
+          {trayMode === "editor-only" ? (
+            <button
+              className="note-tab-split__edge-toggle"
+              onClick={() => {
+                setTrayMode("both");
+              }}
+              title="トレイを表示"
+              type="button"
+            >
+              ‹
+            </button>
+          ) : (
+            <div className="note-tab-split__tray">
+              <div className="note-tab-split__tray-handles">
+                {trayMode === "both" ? (
+                  <>
+                    <button
+                      className="note-tab-split__handle"
+                      onClick={() => {
+                        setTrayMode("tray-only");
+                      }}
+                      title="トレイを全面表示"
+                      type="button"
+                    >
+                      ‹
+                    </button>
+                    <button
+                      className="note-tab-split__handle"
+                      onClick={() => {
+                        setTrayMode("editor-only");
+                      }}
+                      title="トレイを閉じる"
+                      type="button"
+                    >
+                      ›
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="note-tab-split__handle"
+                    onClick={() => {
+                      setTrayMode("both");
+                    }}
+                    title="左右分割に戻す"
+                    type="button"
+                  >
+                    ›
+                  </button>
+                )}
+              </div>
+              <div className="note-tab-split__tray-body">
+                <ArtifactTrayView
+                  noteId={editorNoteId}
+                  notePath={relativePath}
+                  onOpenFile={(target) => {
+                    void openWorkspaceFile(target);
+                  }}
+                  onRevealInFileManager={(target) => {
+                    void window.integralNotes.openPathInFileManager(target);
+                  }}
+                  workspaceEntries={workspace?.entries ?? []}
+                />
+              </div>
+            </div>
+          )}
+        </div>
       );
     }
 
@@ -4758,9 +4869,10 @@ export function App(): JSX.Element {
         }}
         onDragOver={(event) => {
           const hasInternalPayload = event.dataTransfer.types.includes(TREE_DRAG_MIME);
+          const hasTrayPayload = event.dataTransfer.types.includes(TRAY_ARTIFACT_DRAG_MIME);
           const hasExternalFiles = hasExternalTransferFiles(event.dataTransfer);
 
-          if (!hasInternalPayload && !hasExternalFiles) {
+          if (!hasInternalPayload && !hasTrayPayload && !hasExternalFiles) {
             return;
           }
 
@@ -4773,7 +4885,9 @@ export function App(): JSX.Element {
           event.preventDefault();
           setDropTargetPath("");
           event.dataTransfer.dropEffect =
-            hasInternalPayload && !(event.ctrlKey || event.metaKey) ? "move" : "copy";
+            hasInternalPayload && !hasTrayPayload && !(event.ctrlKey || event.metaKey)
+              ? "move"
+              : "copy";
         }}
         onDrop={(event) => {
           if ((event.target as HTMLElement | null)?.closest(".tree-row")) {
@@ -4783,6 +4897,13 @@ export function App(): JSX.Element {
           focusExplorerSidebar();
           event.preventDefault();
           setDropTargetPath(null);
+
+          const trayPayload = event.dataTransfer.getData(TRAY_ARTIFACT_DRAG_MIME);
+
+          if (trayPayload.length > 0) {
+            handleTrayArtifactDrop(trayPayload, "");
+            return;
+          }
 
           const internalPayload = event.dataTransfer.getData(TREE_DRAG_MIME);
 
@@ -5042,33 +5163,6 @@ export function App(): JSX.Element {
     />
   );
 
-  const renderTraySidebarView = (): JSX.Element => {
-    const contextPath = activeWorkspaceContextPath ?? null;
-    const trayNotePath =
-      contextPath && contextPath.toLowerCase().endsWith(".md") ? contextPath : null;
-    const normalizeTrayPath = (value: string): string =>
-      value.replace(/\\/gu, "/").replace(/^\/+/u, "").toLowerCase();
-    const trayNoteId = trayNotePath
-      ? assetCatalog.managedFiles.find(
-          (file) => normalizeTrayPath(file.path) === normalizeTrayPath(trayNotePath)
-        )?.id ?? null
-      : null;
-
-    return (
-      <ArtifactTrayView
-        noteId={trayNoteId}
-        notePath={trayNotePath}
-        onOpenFile={(relativePath) => {
-          void openWorkspaceFile(relativePath);
-        }}
-        onRevealInFileManager={(relativePath) => {
-          void window.integralNotes.openPathInFileManager(relativePath);
-        }}
-        workspaceEntries={workspace?.entries ?? []}
-      />
-    );
-  };
-
   const sidebarViewDefinitions: SidebarViewDefinition[] = [
     {
       activityIcon: <ExplorerSidebarIcon />,
@@ -5081,12 +5175,6 @@ export function App(): JSX.Element {
       id: BUILTIN_SEARCH_SIDEBAR_VIEW_ID,
       render: renderSearchSidebarView,
       title: "Search"
-    },
-    {
-      activityIcon: <TraySidebarIcon />,
-      id: BUILTIN_TRAY_SIDEBAR_VIEW_ID,
-      render: renderTraySidebarView,
-      title: "Tray"
     },
     ...installedPlugins.flatMap((plugin) =>
       plugin.sidebarViews.map((sidebarView) => ({
