@@ -32,8 +32,6 @@ class IntegralSlotSpec:
     extensions: tuple[str, ...] = ()
     datatype: str | None = None
     auto_insert_to_work_note: bool = False
-    share_note_with_input: str | None = None
-    embed_to_shared_note: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,11 +182,6 @@ def _normalize_slot(
     if not isinstance(value, Mapping):
         raise ValueError(f"{field_name} must contain slot name strings or mapping objects.")
 
-    if "project_to_inputs" in value:
-        raise ValueError(
-            "project_to_inputs has been removed. Use share_note_with_input and embed_to_shared_note instead."
-        )
-
     name = _normalize_slot_name(value.get("name"), field_name=field_name)
     extension = _normalize_extension(value.get("extension"))
     extensions = _normalize_extensions(value.get("extensions"))
@@ -203,14 +196,6 @@ def _normalize_slot(
         auto_insert_to_work_note=_normalize_bool(
             value.get("auto_insert_to_work_note"),
             field_name="auto_insert_to_work_note",
-        ),
-        share_note_with_input=_normalize_optional_slot_name(
-            value.get("share_note_with_input"),
-            field_name="share_note_with_input",
-        ),
-        embed_to_shared_note=_normalize_bool(
-            value.get("embed_to_shared_note"),
-            field_name="embed_to_shared_note",
         ),
     )
 

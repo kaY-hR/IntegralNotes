@@ -36,8 +36,6 @@ from integral import integral_block
             "extension": ".html",
             "datatype": "demo/pca-report-html",
             "auto_insert_to_work_note": True,
-            "share_note_with_input": "samples",
-            "embed_to_shared_note": True,
         },
     ],
     params={
@@ -63,7 +61,7 @@ def main(inputs, outputs, params):
 - `inputs`
 - `outputs`
 - slot ごとの `extension(s)` / `datatype`
-- output slot ごとの `auto_insert_to_work_note` / `share_note_with_input` / `embed_to_shared_note`
+- output slot ごとの `auto_insert_to_work_note`
 - `params` schema
 
 ### params schema
@@ -158,16 +156,11 @@ slot が `.idts` を要求する場合、authoring 時の `in:` には `.idts` m
 - 実行成功後は、output slot ごとの生成物の対応を run.json に記録する。block source は書き換えない
 - block は実行済みかどうかにかかわらず再実行できる。再実行のたびに新しい run が積まれるだけで、過去の run や block source は変化しない
 - Undo は縮退する: promote するまで visible 空間には何も生まれないため、生成物を掃除する Undo 機構は不要になる。あるとすれば「run を捨てる（run フォルダを削除・アーカイブする）」程度に留める
-- output slot は追加で次を持てる
-  - `auto_insert_to_work_note`
-  - `share_note_with_input`
-  - `embed_to_shared_note`
+- output slot は追加で `auto_insert_to_work_note` を持てる（旧 `share_note_with_input` / `embed_to_shared_note` は廃止）
 
 ### 5.1 note projection
 
 - `auto_insert_to_work_note = True` を持つ output は、block 実行成功後に block 直下へ note フォルダ内 path への `![]()` を追記してよい（「note フォルダへの出力 + embed」として実現する）
-- `share_note_with_input = "source"` を持つ output は、`source` input が data-note を持つ場合、その data-note を共有先とする
-- `embed_to_shared_note = True` を持つ output は、共有先 data-note 末尾へ provenance link と `![]()` を追記してよい
 - note への自動反映は append-only とし、古い embed の整理は app ではなくユーザー操作に委ねる
 - 実行ログの embed も同様に note フォルダ内 path への参照として反映する
 

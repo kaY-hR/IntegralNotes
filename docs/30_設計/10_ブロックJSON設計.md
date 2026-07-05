@@ -156,7 +156,7 @@ text 直接編集で block をコピーして使う場合は、コピー側の `
 
 ## 5.5. note projection metadata
 
-作業 note や共有先 note への自動反映は block source には保存しない。
+作業 note への自動反映は block source には保存しない。
 その情報は Python callable / plugin 定義の output slot 側 metadata として持つ。
 
 例:
@@ -167,17 +167,11 @@ text 直接編集で block をコピーして使う場合は、コピー側の `
     "extension": ".html",
     "datatype": "demo/html-report",
     "auto_insert_to_work_note": True,
-    "share_note_with_input": "source",
-    "embed_to_shared_note": True,
 }
 ```
 
-app はこの metadata を読み、実行成功後に
-
-- block 直下への `![]()`（note フォルダ内の run 出力 path を指す）
-- `share_note_with_input` で解決した共有先 data-note 末尾への provenance link + `![]()`（対象が data-note を持つ場合）
-
-を append-only で反映してよい。
+app はこの metadata を読み、実行成功後に block 直下へ `![]()`（note フォルダ内の run 出力 path を指す）を append-only で反映してよい。
+旧 `share_note_with_input` / `embed_to_shared_note`（実行時の data-note 投影）は廃止した。
 
 `![]()` へ挿入する target は note フォルダ内の相対 path（例: `runs/0002/plot.html`）とする。scratch は非追跡で ID を持たないため、path をそのまま使う。
 

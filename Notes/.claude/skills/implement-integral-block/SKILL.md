@@ -60,8 +60,6 @@ Do not rely on repository-level product docs, architecture docs, development his
 - Use output slot metadata when it matches the UX goal:
   - `auto_insert_to_work_note=True` for user-facing renderables that should appear right under the block
   - `auto_insert_to_work_note=False` or omission for CSV/TSV/JSON and other machine-readable or intermediate outputs that should not be inserted into the note
-  - `share_note_with_input="source"` to make an output reuse the referenced input's data-note target
-  - `embed_to_shared_note=True` when the output should also append provenance and `![]()` to that shared data-note
 - If the block lives in a nested folder and should also run directly outside the app, reuse a local `sys.path` bootstrap to reach `.integral-sdk/python/`.
 - Do not make the Python script depend on reading `analysis-args.json`, hidden store paths, or app-private metadata. The runner handles argument loading and calls the function with `inputs`, `outputs`, and `params`.
 
@@ -77,4 +75,4 @@ Before finishing, verify:
 - invalid or missing paths fail clearly
 - output files are written only to the assigned output path or inside the assigned bundle directory
 - output slot metadata matches the intended work-note / data-note behavior
-- the user can describe the block as a simple `run: relative/path.py:function` entry with `in`, `params`, and `out`
+- the user can describe the block as a simple `run: relative/path.py:function` entry with `in` and `params` (outputs are captured automatically in the note run folder; there is no `out:` section)

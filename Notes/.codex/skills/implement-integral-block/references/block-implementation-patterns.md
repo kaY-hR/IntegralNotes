@@ -132,8 +132,6 @@ Use output slot metadata only when the behavior is intentional:
 
 - `auto_insert_to_work_note=True`: place a user-facing renderable right under the block
 - omit `auto_insert_to_work_note` or set it to `False`: keep CSV/TSV/JSON and other machine-readable or intermediate outputs out of the note
-- `share_note_with_input="source"`: reuse the input's data-note target
-- `embed_to_shared_note=True`: append provenance and `![]()` to the shared data-note
 
 The Python script itself should still focus on file generation. Do not hand-write work-note or data-note Markdown from inside the block.
 

@@ -43,8 +43,6 @@ Supported object keys:
 - `extensions`
 - `datatype`
 - `auto_insert_to_work_note`
-- `share_note_with_input`
-- `embed_to_shared_note`
 
 Notes:
 
