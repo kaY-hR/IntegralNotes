@@ -18,6 +18,14 @@ const TRAY_IMAGE_EXTENSIONS = new Set([
   ".webp"
 ]);
 
+/** 実行の内部ファイル。tray には表示しない（削除は運用上できないため表示側で隠す）。 */
+const TRAY_HIDDEN_FILE_NAMES = new Set([
+  "analysis-args.json",
+  "run.json",
+  "stderr.log",
+  "stdout.log"
+]);
+
 interface ArtifactTrayViewProps {
   noteId: string | null;
   notePath: string | null;
@@ -65,7 +73,6 @@ export function collectNoteTrayFiles(
 }
 
 interface TrayRunSection {
-  directories: TrayFileItem[];
   files: TrayFileItem[];
   record: IntegralBlockRunRecord | null;
   runDirectoryPath: string;
@@ -131,7 +138,7 @@ export function ArtifactTrayView({
     }
 
     return noteFolderEntry.children
-      .filter((entry) => entry.kind === "file")
+      .filter((entry) => entry.kind === "file" && !TRAY_HIDDEN_FILE_NAMES.has(entry.name))
       .map((entry) => toTrayFileItem(entry, noteFolderPath))
       .sort((left, right) => left.name.localeCompare(right.name, "ja"));
   }, [noteFolderEntry, noteFolderPath]);
@@ -153,10 +160,9 @@ export function ArtifactTrayView({
       }
 
       sections.set(runEntry.name, {
-        directories: (runEntry.children ?? [])
-          .filter((entry) => entry.kind === "directory")
-          .map((entry) => toTrayFileItem(entry, noteFolderPath)),
-        files: collectFilesRecursively(runEntry, noteFolderPath),
+        files: collectFilesRecursively(runEntry, noteFolderPath).filter(
+          (item) => !TRAY_HIDDEN_FILE_NAMES.has(item.name)
+        ),
         record: recordByRunId.get(runEntry.name) ?? null,
         runDirectoryPath: runEntry.relativePath,
         runId: runEntry.name
@@ -166,7 +172,6 @@ export function ArtifactTrayView({
     for (const record of runRecords) {
       if (!sections.has(record.runId)) {
         sections.set(record.runId, {
-          directories: [],
           files: [],
           record,
           runDirectoryPath: record.runDirectoryPath,
@@ -448,21 +453,11 @@ export function ArtifactTrayView({
 
                 {isExpanded ? (
                   <div className="artifact-tray__run-body">
-                    {section.directories.length === 0 && section.files.length === 0 ? (
+                    {section.files.length === 0 ? (
                       <p className="artifact-tray__placeholder">（ファイルなし）</p>
                     ) : (
                       <div className="artifact-tray__grid">
-                        {section.directories.map((item) =>
-                          renderTile(item, {
-                            isDirectory: true,
-                            label: stripRunPrefix(item.trayRelativePath, section.runId)
-                          })
-                        )}
-                        {section.files.map((item) =>
-                          renderTile(item, {
-                            label: stripRunPrefix(item.trayRelativePath, section.runId)
-                          })
-                        )}
+                        {section.files.map((item) => renderTile(item, { label: item.name }))}
                       </div>
                     )}
                   </div>
@@ -549,13 +544,6 @@ function findEntryByRelativePath(
   }
 
   return null;
-}
-
-function stripRunPrefix(trayRelativePath: string, runId: string): string {
-  const prefix = `${NOTE_RUNS_DIRECTORY}/${runId}/`;
-  return trayRelativePath.startsWith(prefix)
-    ? trayRelativePath.slice(prefix.length)
-    : trayRelativePath;
 }
 
 function TrayTileThumbnail({
