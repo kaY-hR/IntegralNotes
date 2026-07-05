@@ -855,6 +855,18 @@ export class IntegralWorkspaceService {
     };
   }
 
+  async findNoteFolderPathForNote(notePath: string): Promise<string | null> {
+    const normalizedNotePath = normalizeRelativePath(
+      resolveWorkspaceMarkdownTarget(notePath) ?? notePath
+    );
+
+    if (normalizedNotePath.length === 0) {
+      return null;
+    }
+
+    const metadata = await this.findManagedFileMetadataByPath(normalizedNotePath);
+    return metadata ? this.resolveNoteFolderRelativePath(metadata.id) : null;
+  }
   async resolveNoteFolderPathForNote(notePath: string): Promise<string> {
     await this.workspaceService.ensureWorkspaceReady();
     const { noteFolderRelativePath } = await this.resolveNoteFolderForNotePath(notePath);

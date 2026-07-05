@@ -2397,7 +2397,8 @@ function createPersistentWorkspaceTools(
         });
         const validation = await validateWorkspaceMarkdownWrite(
           nextContent,
-          getIntegralWorkspaceService
+          getIntegralWorkspaceService,
+          relativePath
         );
 
         if (validation) {
@@ -2477,7 +2478,8 @@ function createPersistentWorkspaceTools(
           errorStage = "validate-note";
           const validation = await validateWorkspaceMarkdownWrite(
             nextContent,
-            getIntegralWorkspaceService
+            getIntegralWorkspaceService,
+            relativePath
           );
 
           if (validation) {
@@ -2572,7 +2574,8 @@ function createPersistentWorkspaceTools(
         if (path.extname(relativePath).toLowerCase() === ".md") {
           const validation = await validateWorkspaceMarkdownWrite(
             content,
-            getIntegralWorkspaceService
+            getIntegralWorkspaceService,
+            relativePath
           );
 
           if (validation) {
@@ -3460,9 +3463,15 @@ function buildFallbackAssistantText(
 
 async function validateWorkspaceMarkdownWrite(
   content: string,
-  _getIntegralWorkspaceService?: () => IntegralWorkspaceService | null
+  getIntegralWorkspaceService?: () => IntegralWorkspaceService | null,
+  notePath?: string | null
 ): Promise<MarkdownWriteValidationFailure | null> {
-  const validation = validateMarkdownDocument(content, {});
+  const integralWorkspaceService = getIntegralWorkspaceService?.() ?? null;
+  const ownNoteFolderPath =
+    integralWorkspaceService && notePath
+      ? await integralWorkspaceService.findNoteFolderPathForNote(notePath).catch(() => null)
+      : null;
+  const validation = validateMarkdownDocument(content, { ownNoteFolderPath });
 
   if (validation.ok) {
     return null;

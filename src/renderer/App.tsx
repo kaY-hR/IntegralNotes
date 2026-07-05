@@ -3225,7 +3225,15 @@ export function App(): JSX.Element {
         contentToSave,
         assetCatalog
       );
-      const validation = validateMarkdownDocument(normalizedContent, {});
+      const normalizeOwnNotePath = (value: string): string =>
+        value.replace(/\\/gu, "/").replace(/^\/+/u, "").toLowerCase();
+      const ownNoteId =
+        assetCatalog.managedFiles.find(
+          (file) => normalizeOwnNotePath(file.path) === normalizeOwnNotePath(relativePath)
+        )?.id ?? null;
+      const validation = validateMarkdownDocument(normalizedContent, {
+        ownNoteFolderPath: ownNoteId ? `.storage/notes/${ownNoteId}` : null
+      });
 
       if (!validation.ok) {
         throw new Error(

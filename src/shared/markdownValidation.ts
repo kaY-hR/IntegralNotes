@@ -109,6 +109,12 @@ function validateForeignNoteFolderReferences(
   ownNoteFolderPath: string | null | undefined
 ): MarkdownValidationIssue[] {
   const normalizedOwnFolder = normalizeNoteFolderPath(ownNoteFolderPath);
+
+  if (!normalizedOwnFolder) {
+    // 自ノートの note フォルダが特定できない文脈では判定しない（誤検出防止）。
+    return [];
+  }
+
   const issues: MarkdownValidationIssue[] = [];
   const lines = markdown.replace(/\r\n?/gu, "\n").split("\n");
 
@@ -123,7 +129,7 @@ function validateForeignNoteFolderReferences(
         continue;
       }
 
-      if (normalizedOwnFolder && targetFolder === normalizedOwnFolder) {
+      if (targetFolder === normalizedOwnFolder) {
         continue;
       }
 
