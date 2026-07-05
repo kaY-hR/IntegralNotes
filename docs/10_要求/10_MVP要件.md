@@ -2,17 +2,18 @@
 
 ## 1. 管理対象ファイル
 
-- `cwd` 内の通常 file は、`.store/` などの system-managed path を除き managed file として扱う
+- 追跡（managed file としての管理）の対象は、ユーザーが自由に触れる空間にあるファイルに限る。`cwd` 内の通常 file は、`.storage/` などの system-managed path を除き managed file として扱う
 - `.md` も managed file に含める
+- 解析生成物（note フォルダ配下の `runs/`）は app しか書き込まないため path が identity であり、managed file としては追跡しない
 - ID prefix 自体は implementation detail とし、stable identity を持てばよい
 - すべての managed file は少なくとも次の metadata を持つ
   - `id`
   - `path`
   - `hash`
   - `datatype`
-  - `createdByBlockId`
 - `path` は current canonical workspace relative path とする
 - `hash` は current content identity とする
+- 生成元ノート・block・run への provenance は、promote 時に生成される data-note が持つ
 - metadata の物理実装は JSON file でも SQLite でもよいが、logical model は共通とする
 - 起動時または Sync 時には `cwd` を scan し、未管理の workspace file を managed file として取り込めるようにする
 - 自動登録では hidden path、system-managed path、既存 managed path と衝突する path は除外する
@@ -39,12 +40,14 @@
 
 ## 2. Data Note
 
-- `.md` を除く managed file と dataset に data-note を持たせる
-- data-note は `.store/.integral/data-notes/{noteTargetId}.md` に置く system-managed Markdown とする
-- app は data-note を file path ではなく `noteTargetId` で開く
+- data-note は scratch（tray 内の run 出力）の間は作らない。tray 内成果物の説明はノート本文が担う
+- data-note は promote（tray からユーザー空間への copy）のタイミングで、`.md` を除く managed file と dataset に対して生成する
+- data-note は `.storage/data-notes/{id}.md` に置く system-managed Markdown とする
+- app は data-note を file path ではなく managed ID で開く
+- data-note の初期本文には、生成元ノート・block・run への provenance link（例: `note.md#B3` / run 連番 / 日時）を入れる
 - ユーザーは data-note の本文だけを編集できる
 - data-note 対象の managed data を管理対象から外したときは、対応する metadata と data-note も削除する
-- dataset の data-note 初期本文は、構成 file / folder への Markdown link 箇条書きを持つ
+- ユーザーが手動で複数 file から dataset を作成した場合、初期本文は構成 file / folder への Markdown link 箇条書きから始めてよい
 - 初期本文が未編集の場合、app は構成 file / folder の変化に合わせて link 箇条書きを更新してよい
 
 ## 3. Markdown Note
@@ -79,26 +82,23 @@
 - `block-type`
 - `params`
 - `inputs`
-- `outputs`
 
 補足:
 
-- `id` は `BLK-...`
-- app は `id` がなければ自動補完する
-- `inputs / outputs` は slot 名を key に持つ
-- `inputs` の保存値は managed file / dataset ID または `null`
-- `inputs` には authoring 時に workspace relative path を書いてよいが、保存または実行前に ID へ正規化する
-- `outputs` の保存値は、実行前は workspace relative path または `null`、実行後は生成された managed file / dataset ID とする
-- 実行済み block は provenance として扱い、基本的に read-only 表示にする
-- 再実行したい場合は、既存 block を編集して再実行するのではなく、Undo で生成済み output と参照を整理して新しい draft に戻すか、新しい block を作る
+- `id` は note-local な短い連番（例: `B3`）とする。グローバルな `BLK-` prefix は使わない
+- app は `id` がなければ自動補完する。一意性は note 内でのみ検査する
+- `inputs` は slot 名を key に持つ
+- `inputs` の保存値は managed file / dataset ID、または scratch を指す note フォルダ内 path とする
+- `inputs` には authoring 時に workspace relative path を書いてよいが、managed file を指す場合は保存または実行前に ID へ正規化する
+- block は `outputs` を保存値として持たない。実行結果と出力の対応は run.json が持ち、block card は最新 run を表示する
+- 実行済み block は provenance として扱うが read-only ではない。再実行は新しい run を積むだけの自由な操作であり、Undo で output を片付ける必要はない
 - user-facing な `itg-notes` block source は YAML のみを受け付ける
 - `itg-notes` block では `use:` または `run:` の簡易記法を canonical form とする
 - `run: relative/path.py:function` は内部で `plugin = "general-analysis"` とその callable block-type へ正規化する
-- `outputConfigs` や `out.*.dir/name/latest` のような旧 output 設定 form は持たない
 - Markdown note 保存時には、編集モードに関係なく note 全文を validate する
 - 同一 note 内の `itg-notes` block で `id` が重複する場合は保存 error とする
-- 同一 note 内の複数 `itg-notes` block が同じ実行済み output ID を `out:` に持つ場合は保存 error とする
-- block を text でコピーして使う場合は、コピー側の `id:` を削除し、実行済み output ID を `null` または新しい出力予定 path に戻す
+- 保存 validation は「他ノートの note フォルダへの embed」も検出し、自ノートフォルダへの copy + path 書き換えを提案する
+- block を text でコピーして使う場合は、コピー側の `id:` を削除する
 
 ## 6. Slot 契約
 
@@ -106,31 +106,24 @@
   - `name`
   - `extension` または `extensions`
   - `datatype`
-- output slot では追加で次を定義できる
-  - `auto_insert_to_work_note`
-  - `share_note_with_input`
-  - `embed_to_shared_note`
+- output slot では追加で `auto_insert_to_work_note` を定義できる
 - input slot では `extensions` によって選択可能な file suffix を表せる
 - output slot では `extension` によって生成される file suffix または bundle 表現を表せる
-- 非 `.idts` output slot の初期 file 名は `slot名 + "_" + 英数字3文字 + extension` とする
-- `.idts` output slot の初期 folder 名は `解析表示名 + "_" + yyyyMMddHHmm + "_" + 英数字3文字` とし、既定 root は設定の `解析結果フォルダ` とする
+- output の出力先は実行時に run フォルダ内へ app が自動的に確定する。ユーザーが初期 file 名や出力先を指定する UI は持たない
 - `datatype` は slot が意味的に要求または生成する data type を表す
 - `.idts` は拡張子で bundle 表現を表すだけであり、datatype そのものではない
-- `auto_insert_to_work_note` は、その output を block が置かれている作業 note へ `![]()` として自動挿入するかを表す
-- `share_note_with_input` は、その output がどの input の data-note target を共有するかを表す
-- `embed_to_shared_note` は、その output を共有先 data-note に provenance link と `![]()` 付きで追記するかを表す
-- MVP の基本契約は `1 slot = 1 managed data reference` とする
-- authoring 時の path は ID 解決のための入力であり、保存上の入力参照は ID を正とする
-- 複数 file を 1 slot で扱いたい場合は `.idts` bundle を使い、その dataset ID を参照する
+- `auto_insert_to_work_note` は、その output を block が置かれている作業 note へ note フォルダ内 path の `![]()` として自動挿入するかを表す
+- MVP の基本契約は `1 slot = 1 data reference` とする。managed data になるかどうかは promote 有無による
+- authoring 時の path は input の ID 解決のための入力であり、保存上の入力参照は ID を正とする。scratch input は note フォルダ内 path のままでよい
+- 複数 file を 1 slot で扱いたい場合は `.idts` bundle を使う。bundle の登録・ID 発行は promote 時に行う
 
 ## 7. Bundle (`.idts`)
 
 - `.idts` は「複数 file を束ねる optional な集合表現」とする
 - `.idts` 自体は workspace 上の visible file とする
-- source dataset の `.idts` は、複数 managed file / directory を束ねる manifest とする
-- derived dataset の `.idts` は、解析 output folder の中に `{folder名}.idts` として作る
-- derived dataset の中身は visible output folder に置き、Python にはその folder path を渡す
-- `.idts` が指す中身を hidden directory に置く設計は canonical にはしない
+- source dataset の `.idts` は、ユーザーが選んだ複数 managed file / directory を束ねる manifest とする
+- derived dataset（解析 output を束ねたもの）の `.idts` は実行直後には作らない。run フォルダの中身は promote するまで scratch のままとする
+- run フォルダ内の output folder を promote すると、visible workspace への copy と同時に `{folder名}.idts` を生成する。manifest は生成された時点から正しい `dataPath` を持ち、以後の動的書き換えは行わない
 - `.idts` manifest には少なくとも次を持てる
   - `datasetId`
   - `name`
@@ -138,7 +131,6 @@
 - `.idts` manifest には必要に応じて次を持てる
   - `dataPath`
   - `datatype`
-  - `noteTargetId`
 - 1 file が複数 bundle に所属できる
 - `.idts` は universal な I/O 単位ではなく、bundle が必要な場合にだけ使う
 - `.idts` を開いたときは dedicated viewer ではなく、その dataset の data-note を表示する
@@ -178,8 +170,6 @@
             "extension": ".html",
             "datatype": "demo/pca-report-html",
             "auto_insert_to_work_note": True,
-            "share_note_with_input": "samples",
-            "embed_to_shared_note": True,
         },
     ],
     params={
@@ -219,37 +209,29 @@
 
 ## 10. Python 実行
 
-- 実行時には `analysis-args.json` を生成する
-- app は `inputs` の ID を current path へ解決する
-- app は実行前 `outputs` の path を出力先として確定する
-- `inputs / outputs` には Python がそのまま使える絶対 path を渡す
+- 実行時には新しい run 連番を採番し、note フォルダ内 `runs/{連番}/` を作る
+- 実行スクリプト（`run:` が指す .py と依存 .py）を run フォルダへスナップショットする
+- app は `inputs` の ID を current path へ解決する。scratch を指す input は note フォルダ内 path をそのまま使う
+- `inputs / outputs` には Python がそのまま使える絶対 path を渡す。output には run フォルダ内の絶対 path を渡す
 - 非 `.idts` input は、ID から解決した current file path を渡す
 - `.idts` input は `.idts` manifest file path を渡す
 - Python script は SDK helper (`resolve_dataset_files` / `resolve_dataset_input`) を使って dataset の member files や readable folder を得る
 - source dataset は必要に応じて SDK helper が staging folder を materialize してよい
-- 非 `.idts` output は、指定された output file path をそのまま渡す
-- `.idts` output は、指定された output folder を app 側で事前に確保し、Python にはその folder path を渡す
-- `.idts` output の実行成功後、app は output folder 内に `{folder名}.idts` manifest を作成する
-- `.idts` output の `out:` は実行前は output folder path、実行後は生成された dataset ID とする
+- output slot に対応する path は run フォルダ内に app が確定し、Python にはその path（folder 出力の場合は folder path）を渡す
 - `params` は decorator schema に沿って正規化した note source の object を渡す
 - decorator schema に無い param、未対応型 param、schema 外 key は Python 実行 payload から削除する
 - runner は `analysis-args.json` を読んで target callable を `inputs`, `outputs`, `params` 引数で呼び出す
 - 成功/失敗判定は exit code のみで行う
 - exit code が非 0 の場合、note 上の実行結果には Python の `stderr` / `stdout` / runner error message を優先して表示する
-- exit code が 0 の場合でも、宣言された output path が作成されていなければ app 側の実行エラーとして note 上に表示する
-- 実行成功後は output path に対応する managed file metadata、または output folder に対応する dataset metadata を作成または更新する
+- exit code が 0 の場合でも、宣言された output path が作成されていなければ app 側の実行エラーとして run.json とノート上の表示に反映する
+- 実行後は run.json に、slot → run フォルダ内生成物の対応、実行ログ、結果を記録する。失敗した run もフォルダごと残す
 - 実行失敗時の詳細 error text は選択・コピー可能な表示にする
 - 実行失敗時は、対象 `itg-notes` block 直下へ `integral-error` fenced code block として error text を反映してよい
-- 実行成功後は `out:` の値を生成された managed file / dataset ID へ書き換える
-- 実行済み block の UI は read-only とし、Delete と Undo を可能にする
-- Undo は生成済み managed output の file / dataset folder、metadata、data-note、Markdown link / embed 参照を整理し、同じ block 定義から新しい block ID / 初期 input / 初期 params / 新しい output path を持つ draft を作り直す
-- output slot が `auto_insert_to_work_note = true` を持つ場合、app はその output を block 直下へ `![]()` として追記してよい
-- output slot が `share_note_with_input` を持つ場合、app は output の note target を指定 input の note target に合わせる
-- output slot が `embed_to_shared_note = true` を持つ場合、app は共有先 data-note へ provenance link と `![]()` を追記してよい
-- note への自動反映は append-only とし、古い embed の整理は app ではなくユーザー操作に委ねてよい
-- generated file が持つべき最低限の情報は `createdByBlockId` と `datatype` でよい
+- 実行済み block は provenance として扱うが、再実行は自由に行える。再実行は新しい run を積むだけで、過去の run と user 空間を汚さない
+- output slot が `auto_insert_to_work_note = true` を持つ場合、app はその output を note フォルダ内 path への `![]()` として block 直下へ追記する
+- note への自動反映は append-only とし、古い embed の整理はユーザー操作に委ねてよい
 - 実行時の current working directory は workspace root を基本とする
-- `analysis-args.json` や log は `.store/.integral/runtime/` 配下へ置いてよい
+- run フォルダ内の生成物は promote するまで非追跡（managed file / dataset の metadata を持たない）とする
 
 ## 11. 標準表示
 
@@ -274,23 +256,26 @@
 ## 13. Tracking と参照更新
 
 - managed file の identity は path ではなく ID と hash で追う
+- 追跡対象は managed file（ユーザーファイル、ノートを含む）に限る。scratch（note フォルダ内の run 出力）は path が identity であり、この tracking の対象外とする
 - path 変更を追跡できた場合、app は参照元 text file を scan して old path を new path へ書き換えてよい
-- 少なくとも Markdown link / image と block source の path 参照は更新対象に含める
+- 少なくとも Markdown link / image の path 参照は更新対象に含める。block source の `in:` は保存後 ID 化されるため、通常はこの書き換えの対象にならない
 - `path -> id` は current lookup index として持てるが、identity の source of truth ではない
 
 ## 14. ノート内 Link / Image
 
 - 通常 note 本文では標準 Markdown link `[label](target)` を使って workspace 内 file へ link できる
 - 通常 note 本文では標準 Markdown image 記法 `![alt](target)` を使って画像や workspace file を埋め込める
-- block provenance のため、`[label](/path/to/note.md#BLK-1F8E2D0A)` のような `path + block id` link を許容してよい
+- block provenance のため、`[label](/path/to/note.md#B3)` のような `path + block id` link を許容してよい（`id` は note-local な短い連番）
 - 記法自体は path ベースのままとし、ID 記法にはしない
 - 外部 rename / move を追跡できた場合も、app は path 記法の source を更新する
 
-## 15. GC
+## 15. GC / アーカイブ
 
-- block 実行で作られる runtime log や source dataset materialize 用 staging folder は GC 対象にできる
-- user-facing workspace file 自体は app が勝手に消さない
-- 再実行で不要になった旧 bundle は、どこからも参照されなければ GC 対象にできる
+- run フォルダは write-once で積み上がる。世代 GC のデフォルトは削除ではなくアーカイブとする
+- 世代 GC の不変条件は「所有ノートの markdown から参照されている path は消さない」とし、自ノート 1 ファイルのローカルスキャンで判定する
+- plugin が過去 run をレイアウト依存で読む場合があるため、run フォルダの自動削除は行わない
+- user-facing workspace file（managed file）自体は app が勝手に消さない
+- source dataset materialize 用 staging folder など再構築可能な cache は削除対象にできる
 
 ## 16. AI Chat CLI tool
 

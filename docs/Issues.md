@@ -429,6 +429,7 @@
   - `src/renderer/WorkspaceFileViewer.tsx` と `src/renderer/styles.css` を更新し、renderable / text / unsupported file を見ているとき、対応する managed data があれば右上または action row から `[ノートを開く]` を押せるようにした
   - `src/renderer/App.tsx` の markdown tab toolbar にも同じ note open action を足し、managed data が Markdown file の場合でも別タブで note を開けるようにした
   - `npm run build` が通ることを確認した
+* 2026-07-05: scratch/promote 再設計（`docs/30_設計/91_Storageとnoteフォルダ再設計.md`）**により本 Issue の一部前提は再設計で解消予定**。「解析生成物（dataset 等）まで含めた id/path/hash 追跡」「`visibility` 属性」「`.store/.integral/data-notes/{id}.md` 構成」は、追跡対象をユーザーファイルのみへ縮小し `visibility` を廃止し `.storage/data-notes/{id}.md`（promote 時のみ生成）へ置き換える新方針と競合するため、残タスクは新方針に合わせて再整理する
 
 ## [x] 25. managed data を見ている文脈から data-note を別タブで開けるようにしたい
 - Status:in-progress
@@ -861,6 +862,7 @@
   - data-note は `noteTargetId` 基準で metadata 側に持つ
   - metadata JSON は引き続き `.store/.integral/{ID}.json` に置く
   - 実行済み block は read-only provenance とし、削除だけ可能にする
+* 2026-07-05: scratch/promote 再設計（`docs/30_設計/91_Storageとnoteフォルダ再設計.md`）**により本 Issue の一部前提は再設計で解消予定**。`out:` 実行前 path/実行後 ID モデルと解析生成物への managed file 追跡は、「`out:` 廃止・対応は run.json が保持・解析生成物は非追跡・ID 発行は promote 時のみ」という新方針に置き換えられる。`in:` の managed ID 参照や datatype/slot 拡張など残る論点は新方針を踏まえて再整理する
 
 ## [ ] 43. 解析 block の input 割り当てを popup + filter の keyboard-first UX にしたい
 - 優先重み:7

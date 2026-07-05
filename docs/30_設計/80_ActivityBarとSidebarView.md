@@ -43,6 +43,7 @@ Sidebar Host の中に表示される実体。
 
 - `builtin:explorer`
 - `builtin:search`
+- `builtin:artifact-tray`（scratch/promote 再設計の tray。current note の note フォルダを表示する。`docs/30_設計/91_Storageとnoteフォルダ再設計.md` 参照）
 
 ### workspace-tool plugin items
 
@@ -103,7 +104,7 @@ process chain viewer は sidebar view ではなく、optional な internal works
 - 対象は今開いている note 内の全 block、または今見ている file を起点にした chain
 - node は block / file を同程度の重みで扱う
 - note を起点にした場合は、各 block の直系 ancestor / descendant だけを辿り、shared input を使う sibling branch は出さない
-- node click で元の file / block を開き、block node は `note-path#BLK-...` の deep link で位置復帰できるとよい
+- node click で元の file / block を開き、block node は `note-path#<note-local block id>` の deep link で位置復帰できるとよい
 - edge は `out = right`, `in = left` の固定 port に接続する
 - hover preview は file node だけを対象に後段で追加してよい
 

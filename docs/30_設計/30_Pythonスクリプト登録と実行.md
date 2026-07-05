@@ -6,8 +6,8 @@
 - block-type は `relative/path.py:function` を基本とする
 - decorator `params` schema は Python literal の JSON Schema subset
 - 実行時の `params` は decorator schema に沿って正規化した note source の object
-- `inputs` は internal normalized form では `Record<string, managedDataId | null>`
-- `outputs` は実行前 `Record<string, workspacePath | null>`、実行後 `Record<string, managedDataId | null>`
+- `inputs` は internal normalized form では `Record<string, managedDataId | scratchPath | null>`（ユーザーファイルは managed data ID、scratch は note フォルダ内 path）
+- output の実際の出力先は block source には持たない。実行のたびに採番される run フォルダ配下の path として決まる（詳細は `docs/30_設計/91_Storageとnoteフォルダ再設計.md` 参照）
 
 ## 1. discovery
 
@@ -109,31 +109,25 @@ def main(...):
 app は callable 定義から次の block source を作る。
 
 ```itg-notes
-id: BLK-1F8E2D0A
+id: B1
 run: scripts/pca.py:main
 in:
   samples: null
   labels: null
 params: {}
-out:
-  score: /Data/score_A1B.csv
-  report: /Data/report_9Z0.html
 ```
 
 package 由来 callable の場合:
 
 ```itg-notes
-id: BLK-1F8E2D0A
+id: B1
 run: .packages/image-analysis-pack/scripts/segment_cells.py:main
 in:
   image: null
 params: {}
-out:
-  overlay: /Data/overlay_A1B.png
 ```
 
-slot が `.idts` を要求する場合、authoring 時の `in:` には `.idts` manifest path を入れてよい。実行前の `out:` には `.idts` file path ではなく output folder path を入れる。
-保存または実行前に、`in:` は managed data ID へ正規化する。
+slot が `.idts` を要求する場合、authoring 時の `in:` には `.idts` manifest path を入れてよい。保存または実行前に、ユーザーファイルを指す `in:` は managed data ID へ正規化する。
 
 1 つの論理 input slot に複数 file / directory を渡したい場合は、params に path list を持たせるのではなく `.idts` dataset input として設計する。script は `extensions=[".idts"]` を宣言し、SDK helper で member files または readable directory を得る。
 
@@ -145,6 +139,7 @@ slot が `.idts` を要求する場合、authoring 時の `in:` には `.idts` m
 - managed file ID 1 つ
 - `.idts` slot の場合は既存 dataset ID 1 つ
 - `.idts` slot の場合は複数 managed file から新しい dataset を作る
+- 同一 note 内の他 block が生成した scratch（note フォルダ内の run 出力）の path 1 つ
 
 `.idts` dataset を新しく作る場合:
 
@@ -157,13 +152,12 @@ slot が `.idts` を要求する場合、authoring 時の `in:` には `.idts` m
 ## 5. output 宣言
 
 - output slot 名は decorator から決まる
-- 初期状態では各 slot に `extension` を踏まえ、file stem を `slot名 + "_" + 英数字3文字` にした既定 path を入れる
-- block card 上では `Inputs` / `Outputs` を section 分離して表示する
-- output slot には保存先 path を編集できる UI を表示する
-- `.idts` output の場合は output folder path を編集する。app は実行成功後、その folder 内に `{folder名}.idts` manifest を作る
-- 実行成功後は output slot ごとの生成 managed file / dataset ID を note source の `out:` へ書き戻す
-- 実行済み block は provenance として read-only 表示し、Delete と Undo だけ可能にする
-- Undo は生成済み output とその参照を整理し、同じ block 定義から新しい draft を作り直す
+- output の保存先 path は block source に持たない。実行のたびに新しい run 連番を採番し、`runs/{seq}/` 配下へ output を書き出す
+- block card 上では Inputs / Outputs を section 分離して表示する
+- `.idts` 相当（複数 file をまとめた bundle）の output も、実行時点では run フォルダ内の単なる folder として書き出すだけでよい。`.idts` manifest の生成は promote 時に行う
+- 実行成功後は、output slot ごとの生成物の対応を run.json に記録する。block source は書き換えない
+- block は実行済みかどうかにかかわらず再実行できる。再実行のたびに新しい run が積まれるだけで、過去の run や block source は変化しない
+- Undo は縮退する: promote するまで visible 空間には何も生まれないため、生成物を掃除する Undo 機構は不要になる。あるとすれば「run を捨てる（run フォルダを削除・アーカイブする）」程度に留める
 - output slot は追加で次を持てる
   - `auto_insert_to_work_note`
   - `share_note_with_input`
@@ -171,21 +165,23 @@ slot が `.idts` を要求する場合、authoring 時の `in:` には `.idts` m
 
 ### 5.1 note projection
 
-- `auto_insert_to_work_note = True` を持つ output は、block 実行成功後に block 直下へ `![]()` を追記してよい
-- `share_note_with_input = "source"` を持つ output は、`source` input 側の data-note target を共有してよい
+- `auto_insert_to_work_note = True` を持つ output は、block 実行成功後に block 直下へ note フォルダ内 path への `![]()` を追記してよい（「note フォルダへの出力 + embed」として実現する）
+- `share_note_with_input = "source"` を持つ output は、`source` input が data-note を持つ場合、その data-note を共有先とする
 - `embed_to_shared_note = True` を持つ output は、共有先 data-note 末尾へ provenance link と `![]()` を追記してよい
 - note への自動反映は append-only とし、古い embed の整理は app ではなくユーザー操作に委ねる
+- 実行ログの embed も同様に note フォルダ内 path への参照として反映する
 
 ## 6. 実行準備
 
 app は実行前に次を行う。
 
-1. input ID を検証する
-2. authoring path が残っている場合は managed data ID へ正規化する
+1. ユーザーファイルを指す input の managed ID を検証する。authoring path が残っている場合は managed data ID へ正規化する
+2. scratch（note フォルダ内 path）を指す input はそのまま path として扱う
 3. input が `.idts` dataset ID なら runtime 用 directory path に resolve する
-4. 非 `.idts` output は target file path をそのまま使う
-5. `.idts` output は visible output folder path を確定し、Python にその folder path を渡す
-6. `analysis-args.json` を `.store/.integral/runtime/BLK-.../` に書く
+4. 新しい run 連番を採番し、`runs/{seq}/` を作る
+5. 実行スクリプト（と依存 `.py`）を run フォルダへスナップショットする
+6. output slot ごとの出力先 path を run フォルダ配下に確定し、Python に渡す
+7. `analysis-args.json` を書く（配置は実装時に確定する）
 
 ## 7. analysis-args.json
 
@@ -194,12 +190,12 @@ app は実行前に次を行う。
 ```json
 {
   "inputs": {
-    "samples": "C:\\Workspace\\Data\\samples.csv",
+    "samples": "C:\\Workspace\\.storage\\notes\\{noteId}\\runs\\0001\\score.csv",
     "bundle": "C:\\Workspace\\Data\\bundle.idts"
   },
   "outputs": {
-    "score": "C:\\Workspace\\Results\\score.csv",
-    "reportBundle": "C:\\Workspace\\analysis-result\\Report_202604301530_A1B"
+    "score": "C:\\Workspace\\.storage\\notes\\{noteId}\\runs\\0002\\score.csv",
+    "reportBundle": "C:\\Workspace\\.storage\\notes\\{noteId}\\runs\\0002\\report"
   },
   "params": {
     "n_components": 2
@@ -210,9 +206,10 @@ app は実行前に次を行う。
 ### ルール
 
 - 値は絶対パスまたは `null`
-- 非 `.idts` input / output は current path をそのまま使う
+- ユーザーファイルの input は current path をそのまま使う
+- scratch の input は note フォルダ内 path をそのまま使う
 - `.idts` input は `.idts` manifest file path を渡す。Python script は SDK helper で member files や readable directory を得る
-- `.idts` output は visible output folder path を渡す
+- output は run フォルダ配下の path を渡す（bundle 相当は folder path）
 - `params` は decorator schema に沿って正規化した note source の object を渡す
 - decorator schema に無い param、未対応型 param、schema 外 key は実行 payload から削除する
 
@@ -232,14 +229,13 @@ app は実行前に次を行う。
 
 ### 補足
 
-- `.idts` output の中身が空でも成功なら空の結果として確定する
-- `.idts` output の実行成功後、app は output folder 内に `{folder名}.idts` manifest を作成する
-- stdout / stderr は `.store/.integral/runtime/BLK-.../` に残してよい
+- run フォルダの output は immutable として扱う。中身が空でも成功なら空の結果として確定する
+- stdout / stderr は run フォルダ内に残してよい（配置は実装時に確定する）
 - 実行失敗時の error text は block UI 上で選択・コピー可能な `<pre><code>` 相当として表示する
-- 実行失敗時は対象 `itg-notes` block 直下へ `integral-error` fenced code block として error text を反映してよい
-- 実行成功後、app は output slot ごとの生成 managed data ID を block source の `out:` に反映する
-- 実行元 note が分かる場合、app は provenance 用に `note-path#BLK-...` の deep link を生成して data-note へ追記してよい
-- 実行済み block の Undo では、生成済み output と Markdown link / embed 参照を整理したうえで、同じ callable 定義から新しい未実行 block source を作り直してよい
+- 実行失敗時は対象 `itg-notes` block 直下へ `integral-error` fenced code block として error text を反映してよい。失敗 run も run フォルダに残す（監査・デバッグ用）
+- 実行成功後、app は output slot ごとの生成物の対応を run.json に記録する
+- promote 時、app は provenance 用に生成元 note path・block ID（note-local）・run 連番・日時を data-note へ記録する（deep link の具体形式は実装時に確定する）
+- 再実行は自由に行える。新しい run が積まれるだけで、過去の run や block source は変化しない
 
 ## 9. decorator の import 契約
 

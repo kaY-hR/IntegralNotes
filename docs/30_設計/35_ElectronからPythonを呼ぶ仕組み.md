@@ -67,12 +67,10 @@ decorator 引数から読むもの:
 renderer は callable 候補を選ぶと、次のような YAML block を note へ挿入する。
 
 ```itg-notes
-id: BLK-1F8E2D0A
+id: B1
 run: scripts/demo_hello_report.py:main
 in: {}
 params: {}
-out:
-  report: /Data/report_A1B.html
 ```
 
 `run:` は app 内部で次へ正規化する。
@@ -85,17 +83,17 @@ out:
 main process は block 実行時に次を行う。
 
 1. block source を internal normalized form に変換する
-2. `in:` に path が残っていれば managed data ID へ解決する
-3. input ID を current filesystem path に解決する
-4. input が `.idts` dataset ID なら executable directory path に解決する
-5. 非 `.idts` output は `out:` の target file path をそのまま使う
-6. `.idts` output は visible output folder path を確保し、Python にはその folder path を渡す
-7. `.store/.integral/runtime/BLK-.../analysis-args.json` を書く
-8. 実行成功後は output slot ごとの生成 managed data ID を block source の `out:` に反映する
-9. 実行済み block は provenance として read-only 表示にし、Delete / Undo だけを操作として許す
-10. Undo では生成済み output と参照を整理し、同じ callable 定義から新しい未実行 block source を作り直す
+2. `in:` の managed ID をユーザーファイルの current filesystem path に解決する（scratch は note フォルダ内 path なのでそのまま使う）
+3. input が `.idts` dataset ID なら executable directory path に解決する
+4. 新しい run 連番を採番し、note フォルダ配下に `runs/{seq}/` を作る
+5. 実行スクリプト（と依存 .py）を run フォルダへスナップショットする
+6. run フォルダ内に `analysis-args.json` を書き、outputs には run フォルダ内の絶対 path を渡す
+7. 実行後、run.json に slot → 生成物の対応・ログ・結果を記録する
+8. 失敗 run も run フォルダに残す（監査・デバッグ用）
+9. 再実行は自由に行える。過去 run を書き換えず、新しい run 連番を積むだけでよい
+10. Undo は対象 run の破棄に縮退する（promote するまで visible 空間には何も生まれないため、後片付けは run を捨てるだけで済む）
 
-`analysis-args.json` の責務は、Python callable へ渡す filesystem-oriented payload を固定形で表現することにある。
+`analysis-args.json` の責務は、Python callable へ渡す filesystem-oriented payload を固定形で表現することにある。この点は run フォルダ方式でも変わらない。
 
 最小例:
 
@@ -105,7 +103,7 @@ main process は block 実行時に次を行う。
     "source": "C:\\Workspace\\Data\\samples"
   },
   "outputs": {
-    "report": "C:\\Workspace\\Data\\report.html"
+    "report": "C:\\Workspace\\.storage\\notes\\{noteId}\\runs\\0001\\report.html"
   },
   "params": {
     "title": "Hello Integral"

@@ -1,5 +1,7 @@
 # Inline Action 設計
 
+> **注記 (2026-07-05)**: scratch/promote 再設計（`docs/30_設計/91_Storageとnoteフォルダ再設計.md`）により本文書の前提は変更予定。本文は再設計実装前の記述である。
+
 ## 目的
 
 Inline Action は、Markdown editor のカーソル位置から AI による補助動作を起動する仕組みである。

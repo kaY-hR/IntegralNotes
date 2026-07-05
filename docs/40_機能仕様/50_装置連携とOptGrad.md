@@ -1,5 +1,7 @@
 # 装置連携と OptGrad
 
+> **注記 (2026-07-05)**: scratch/promote 再設計（`docs/30_設計/91_Storageとnoteフォルダ再設計.md`）により本文書の前提は変更予定。本文は再設計実装前の記述である。
+
 ## 実装確認
 
 - `plugins/shimadzu-lc/integral-plugin.json`

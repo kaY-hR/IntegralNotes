@@ -67,14 +67,12 @@ Global script stock 由来 callable は、target path を `scripts/{relativePath
 canonical source:
 
 ```itg-notes
-id: BLK-1F8E2D0A
+id: B3
 run: scripts/pca.py:main
 in:
   samples: FL-7K2M9Q4D
 params:
   n_components: 2
-out:
-  report: /analysis-result/report_ABC.html
 ```
 
 package 由来:
@@ -83,23 +81,40 @@ package 由来:
 run: .packages/image-analysis-pack/scripts/detect_cells.py:main
 ```
 
+## Loose block（骨子）
+
+decorator は「UI 契約」（params フォーム、picker、package export のための再利用道具登録）に降格する。decorator の無い `.py` も loose block として block source から直接実行できる。
+
+```itg-notes
+id: B4
+run: scripts/quick_plot.py
+params:
+  bins: 20
+```
+
+- 関数指定なし・decorator なしの `run: scripts/foo.py` を許可し、run フォルダを出力先とした capture 実行を行う
+- `in:` は decorator なしでも block YAML に書けば analysis-args に渡り、run.json の provenance に記録される。注入方式の詳細は実装時に確定する
+- コードの昇格梯子: 使い捨て script（loose）→ decorated callable（params フォーム等を持つ再利用道具）→ package export
+
 ## Execution payload
 
-実行時には `.store/.integral/runtime/{blockId}/analysis-args.json` を生成する。
+実行時には analysis-args.json を生成し、Python callable / runner へ渡す。生成場所・命名は実装詳細であり実装時に確定するが、契約自体（inputs / outputs / params を絶対 path で渡す）は無変更である。
 
 ```json
 {
   "inputs": {
-    "samples": "C:\\Workspace\\Data\\samples.csv"
+    "samples": "C:\\Workspace\\samples.csv"
   },
   "outputs": {
-    "report": "C:\\Workspace\\analysis-result\\report_ABC.html"
+    "report": "C:\\Workspace\\.storage\\notes\\N1\\runs\\0002\\report.html"
   },
   "params": {
     "n_components": 2
   }
 }
 ```
+
+outputs には新しく採番した run フォルダ（`runs/{seq}/`）内の絶対 path を渡す。ランダム suffix 付与や出力先の事前確定は行わない。実行スクリプト自身（と依存 .py）も同じ run フォルダへスナップショットされる。
 
 Python runner は次を引数に受け取る。
 
@@ -122,23 +137,22 @@ runner は `.integral-sdk/python` を import path に追加する。
 
 input:
 
-- `in:` は保存上 managed data ID を正とする
-- path が残っている場合は実行前に managed data ID へ解決する
+- `in:` は managed data ID（ユーザーファイル）または note フォルダ内 scratch path を持てる
+- managed data ID は実行前に絶対 path へ解決する
 - file input は current file path
 - dataset input は `.idts` manifest path
 - source dataset は SDK helper で readable directory へ materialize できる
 
 output:
 
-- 非 `.idts` output は planned file path を Python に渡す
-- `.idts` output は planned folder path を Python に渡す
-- `.idts` output 成功後、app が `{folderName}.idts` manifest と dataset metadata を作る
-- 成功後、block `out:` は generated managed data ID へ更新する
+- output はすべて新しい run フォルダ内の絶対 path として Python に渡す。`.idts` かどうかによる出力先の事前分岐（folder path の確定など）は行わない
+- 実行後、run.json が slot → 生成物の対応を記録する。block source に `out:` は書かず、managed data ID への更新も行わない
+- `.idts` manifest と dataset metadata の生成は promote 時に行う（scratch の間は生成しない）
 
 ## Execution log
 
-stdout / stderr と runner error は `.store/.integral/runtime/{blockId}` に保存する。
-現行実装では visible な HTML execution log も生成し、work note へ `![]()` として append できる。
+stdout / stderr と runner error は run フォルダ内に保存する（正確な配置は実装時に確定）。
+現行実装では HTML execution log も生成し、note フォルダ内 path への `![]()` として note へ append できる。
 
 失敗時も可能な範囲で output metadata を refresh し、ユーザーと AI が原因を追えるよう log target を返す。
 
@@ -146,11 +160,10 @@ stdout / stderr と runner error は `.store/.integral/runtime/{blockId}` に保
 
 output slot metadata に応じて実行後に note を更新する。
 
-- `autoInsertToWorkNote`: work note へ output embed を append
-- `shareNoteWithInput`: output の note target を input と共有
-- `embedToSharedNote`: 共有先 data-note へ provenance link と output embed を append
+- `autoInsertToWorkNote`: 出力先の run フォルダ内 path への `![]()` embed を、block を含む note へ append する
+- 実行ログ（execution log）も同様に、run フォルダ内 path への embed として note へ append する
 
-append は原則 append-only で、古い embed の整理はユーザー操作または Undo に委ねる。
+embed は note フォルダ内 path を指してよく、promote は不要である。append は原則 append-only で、古い embed の整理はユーザー操作に委ねる。
 
 ## 制約
 
