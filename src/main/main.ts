@@ -33,6 +33,7 @@ import type {
   CreateDatasetFromWorkspaceEntriesRequest,
   ExecuteIntegralBlockRequest,
   ListIntegralNoteRunsRequest,
+  PromoteIntegralNoteArtifactRequest,
   ResolveIntegralManagedDataTrackingIssueRequest
 } from "../shared/integral";
 import { normalizeIntegralSlotExtensions } from "../shared/integral";
@@ -1239,6 +1240,11 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle("integral:listNoteRuns", async (_event, request: ListIntegralNoteRunsRequest) =>
     getIntegralWorkspaceService().listNoteRuns(request)
+  );
+  ipcMain.handle(
+    "integral:promoteNoteArtifact",
+    async (_event, request: PromoteIntegralNoteArtifactRequest) =>
+      getIntegralWorkspaceService().promoteNoteArtifact(request)
   );
   ipcMain.handle("plugins:getInstallRootPath", async () => getPluginRegistry().getInstallRootPath());
   ipcMain.handle("plugins:listInstalled", async () => getPluginRegistry().listInstalledPlugins());

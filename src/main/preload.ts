@@ -132,6 +132,8 @@ const api: IntegralNotesApi = {
   uninstallPlugin: (pluginId) => ipcRenderer.invoke("plugins:uninstall", pluginId),
   executeIntegralBlock: (request) => ipcRenderer.invoke("integral:executeBlock", request),
   listIntegralNoteRuns: (request) => ipcRenderer.invoke("integral:listNoteRuns", request),
+  promoteIntegralNoteArtifact: (request) =>
+    ipcRenderer.invoke("integral:promoteNoteArtifact", request),
   executeIntegralAction: (request) => ipcRenderer.invoke("integral:executeAction", request),
   getAiChatStatus: () => ipcRenderer.invoke("ai-chat:getStatus"),
   saveAiChatSettings: (request) => ipcRenderer.invoke("ai-chat:saveSettings", request),

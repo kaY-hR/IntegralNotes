@@ -7014,3 +7014,42 @@ select.settings-input {
   color: var(--text-muted, #8a8a8a);
   font-size: 11.5px;
 }
+
+.artifact-tray__promote {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 6px;
+  border: 1px solid var(--border-color, #3a3a3a);
+}
+
+.artifact-tray__promote-destination {
+  overflow: hidden;
+  color: var(--text-muted, #8a8a8a);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-tray__promote-name {
+  width: 100%;
+  padding: 2px 4px;
+  border: 1px solid var(--border-color, #3a3a3a);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.artifact-tray__promote-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.artifact-tray__promote-message {
+  margin: 0 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  word-break: break-all;
+}

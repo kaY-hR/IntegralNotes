@@ -23,6 +23,8 @@ import type {
   IntegralRenderableFile,
   ListIntegralNoteRunsRequest,
   ListIntegralNoteRunsResult,
+  PromoteIntegralNoteArtifactRequest,
+  PromoteIntegralNoteArtifactResult,
   ResolveIntegralManagedDataTrackingIssueRequest,
   IntegralParamsSchema,
   IntegralSlotDefinition
@@ -69,6 +71,7 @@ const STORE_METADATA_DIRECTORY = "registry";
 const STORAGE_NOTES_DIRECTORY = "notes";
 const STORAGE_CACHE_DIRECTORY = "cache";
 const NOTE_RUNS_DIRECTORY = "runs";
+const STORAGE_DATA_NOTES_DIRECTORY = "data-notes";
 const RUN_RECORD_FILENAME = "run.json";
 const UNASSIGNED_NOTE_FOLDER_ID = "_unassigned";
 const DATASET_STAGING_DIRECTORY = "materialized-datasets";
@@ -134,6 +137,12 @@ type ManagedDataProvenance = "derived" | "source";
 type ManagedFileRepresentation = "directory" | "file";
 type DatasetRepresentation = "dataset-json";
 
+interface ManagedDataPromotedFrom {
+  blockId: string | null;
+  noteId: string;
+  runId: string | null;
+}
+
 interface ManagedMetadataBase {
   createdAt: string;
   displayName: string;
@@ -141,6 +150,7 @@ interface ManagedMetadataBase {
   id: string;
   noteTargetId?: string;
   path: string;
+  promotedFrom?: ManagedDataPromotedFrom;
   visibility: ManagedDataVisibility;
 }
 
@@ -960,6 +970,201 @@ export class IntegralWorkspaceService {
 
     runs.sort((a, b) => a.runId.localeCompare(b.runId));
     return { runs };
+  }
+
+  async promoteNoteArtifact(
+    request: PromoteIntegralNoteArtifactRequest
+  ): Promise<PromoteIntegralNoteArtifactResult> {
+    await this.ensureIntegralWorkspaceReady();
+
+    const sourceRelativePath = resolveNoteScratchRelativePath(request.sourceRelativePath);
+
+    if (!sourceRelativePath) {
+      throw new Error("promote できるのは note フォルダ内のファイル / フォルダだけです。");
+    }
+
+    const sourceAbsolutePath = this.resolveWorkspacePath(sourceRelativePath);
+    const sourceStats = await fs.stat(sourceAbsolutePath).catch(() => null);
+
+    if (!sourceStats) {
+      throw new Error(`promote 元が見つかりません: ${sourceRelativePath}`);
+    }
+
+    const destinationDirectory = normalizeRelativePath(
+      resolveWorkspaceMarkdownTarget(request.destinationDirectoryPath) ??
+        request.destinationDirectoryPath
+    );
+
+    if (destinationDirectory.split("/")[0]?.toLowerCase() === STORE_DIRECTORY) {
+      throw new Error(
+        "promote 先には note フォルダの外（visible な workspace パス）を指定してください。"
+      );
+    }
+
+    const destinationName =
+      request.destinationName?.trim() || path.posix.basename(sourceRelativePath);
+    const destinationRelativePath = normalizeRelativePath(
+      destinationDirectory.length > 0
+        ? `${destinationDirectory}/${destinationName}`
+        : destinationName
+    );
+    const destinationAbsolutePath = this.resolveWorkspacePath(destinationRelativePath);
+
+    if (await pathExists(destinationAbsolutePath)) {
+      throw new Error(`promote 先は既に存在します: ${destinationRelativePath}`);
+    }
+
+    const promotedFrom = await this.resolvePromotedFrom(
+      request.sourceNotePath,
+      sourceRelativePath
+    );
+
+    await fs.mkdir(path.dirname(destinationAbsolutePath), { recursive: true });
+    await fs.cp(sourceAbsolutePath, destinationAbsolutePath, { recursive: true });
+
+    if (sourceStats.isDirectory()) {
+      const datasetId = createOpaqueId("DTS");
+      const datasetName = destinationName;
+      const manifestRelativePath = normalizeRelativePath(
+        `${destinationRelativePath}/${datasetName}${DATASET_JSON_EXTENSION}`
+      );
+      const manifestAbsolutePath = this.resolveWorkspacePath(manifestRelativePath);
+      const manifest: DatasetManifest = {
+        dataPath: destinationRelativePath,
+        datasetId,
+        name: datasetName,
+        noteTargetId: datasetId
+      };
+      await fs.writeFile(manifestAbsolutePath, JSON.stringify(manifest, null, 2), "utf8");
+
+      const metadata: DatasetMetadata = {
+        createdAt: new Date().toISOString(),
+        createdByBlockId: promotedFrom?.blockId ?? null,
+        dataPath: destinationRelativePath,
+        datatype: null,
+        datasetId,
+        displayName: datasetName,
+        entityType: "dataset",
+        hash: await this.computeManagedDataHash(manifestAbsolutePath, "dataset-json"),
+        id: datasetId,
+        name: datasetName,
+        noteTargetId: datasetId,
+        path: manifestRelativePath,
+        promotedFrom,
+        provenance: "derived",
+        representation: "dataset-json",
+        visibility: inferVisibilityFromPath(manifestRelativePath, "dataset-json")
+      };
+      await this.writeDatasetMetadata(datasetId, metadata);
+      await this.workspaceService.syncManagedDataNotes();
+      await this.appendPromotionProvenanceToDataNote(
+        datasetId,
+        request.sourceNotePath,
+        promotedFrom
+      );
+
+      return {
+        entityType: "dataset",
+        managedDataId: datasetId,
+        markdownTarget: toCanonicalWorkspaceTarget(manifestRelativePath),
+        promotedRelativePath: destinationRelativePath
+      };
+    }
+
+    const registered = await this.registerManagedFilePath(destinationAbsolutePath, {
+      syncManagedDataNotes: false
+    });
+    const patched: ManagedFileMetadata = {
+      ...registered,
+      createdByBlockId: promotedFrom?.blockId ?? null,
+      promotedFrom
+    };
+    await this.writeManagedFileMetadata(patched.id, patched);
+    await this.workspaceService.syncManagedDataNotes();
+    await this.appendPromotionProvenanceToDataNote(
+      patched.noteTargetId ?? patched.id,
+      request.sourceNotePath,
+      promotedFrom
+    );
+
+    return {
+      entityType: "managed-file",
+      managedDataId: patched.id,
+      markdownTarget: toCanonicalWorkspaceTarget(patched.path),
+      promotedRelativePath: patched.path
+    };
+  }
+
+  private async resolvePromotedFrom(
+    sourceNotePath: string,
+    sourceRelativePath: string
+  ): Promise<ManagedDataPromotedFrom | undefined> {
+    const normalizedNotePath = normalizeRelativePath(
+      resolveWorkspaceMarkdownTarget(sourceNotePath) ?? sourceNotePath
+    );
+    const noteMetadata =
+      normalizedNotePath.length > 0
+        ? await this.findManagedFileMetadataByPath(normalizedNotePath)
+        : null;
+
+    if (!noteMetadata) {
+      return undefined;
+    }
+
+    const noteFolderRelativePath = this.resolveNoteFolderRelativePath(noteMetadata.id);
+    const runMatch = new RegExp(
+      `^${escapeRegExp(noteFolderRelativePath)}/${NOTE_RUNS_DIRECTORY}/([^/]+)/`,
+      "iu"
+    ).exec(sourceRelativePath);
+    const runId = runMatch?.[1] ?? null;
+    let blockId: string | null = null;
+
+    if (runId) {
+      const record = normalizeIntegralBlockRunRecord(
+        await readJsonFile<unknown>(
+          path.join(
+            this.resolveWorkspacePath(
+              `${noteFolderRelativePath}/${NOTE_RUNS_DIRECTORY}/${runId}`
+            ),
+            RUN_RECORD_FILENAME
+          )
+        )
+      );
+      blockId = record?.blockId ?? null;
+    }
+
+    return { blockId, noteId: noteMetadata.id, runId };
+  }
+
+  private async appendPromotionProvenanceToDataNote(
+    noteTargetId: string,
+    sourceNotePath: string,
+    promotedFrom: ManagedDataPromotedFrom | undefined
+  ): Promise<void> {
+    const normalizedNotePath = normalizeRelativePath(
+      resolveWorkspaceMarkdownTarget(sourceNotePath) ?? sourceNotePath
+    );
+
+    if (normalizedNotePath.length === 0) {
+      return;
+    }
+
+    const dataNoteRelativePath = `${STORE_DIRECTORY}/${STORAGE_DATA_NOTES_DIRECTORY}/${noteTargetId}.md`;
+    const noteLabel = path.posix.basename(normalizedNotePath);
+    const blockFragment = promotedFrom?.blockId ? `#${promotedFrom.blockId}` : "";
+    const runSegment = promotedFrom?.runId ? ` (run ${promotedFrom.runId})` : "";
+    const provenanceLine = `生成元: [${noteLabel}${blockFragment}](${toCanonicalWorkspaceTarget(normalizedNotePath)}${blockFragment})${runSegment}`;
+
+    try {
+      const note = await this.workspaceService.readNote(dataNoteRelativePath);
+      const body = note.content.trimEnd();
+      await this.workspaceService.saveNote(
+        dataNoteRelativePath,
+        body.length > 0 ? `${body}\n\n${provenanceLine}\n` : `${provenanceLine}\n`
+      );
+    } catch {
+      // data-note が未生成の場合は provenance 追記をスキップする
+    }
   }
 
   private resolveWorkspacePythonSdkPackagePath(): string {
@@ -4595,6 +4800,7 @@ function normalizeDatasetMetadata(value: unknown): DatasetMetadata | null {
       name,
       noteTargetId: normalizeManagedDataNoteTargetId(value.noteTargetId, datasetId),
       path: normalizeRelativePath(value.path),
+      promotedFrom: normalizePromotedFrom(value.promotedFrom),
       provenance: value.provenance,
       representation: value.representation,
       visibility: value.visibility
@@ -4636,12 +4842,29 @@ function normalizeManagedFileMetadata(value: unknown): ManagedFileMetadata | nul
       id: managedFileId,
       noteTargetId: normalizeManagedDataNoteTargetId(value.noteTargetId, managedFileId),
       path: normalizeRelativePath(value.path),
+      promotedFrom: normalizePromotedFrom(value.promotedFrom),
       representation: value.representation,
       visibility: value.visibility
     };
   }
 
   return null;
+}
+
+function normalizePromotedFrom(value: unknown): ManagedDataPromotedFrom | undefined {
+  if (!isJsonRecord(value) || typeof value.noteId !== "string" || value.noteId.trim().length === 0) {
+    return undefined;
+  }
+
+  return {
+    blockId:
+      typeof value.blockId === "string" && value.blockId.trim().length > 0
+        ? value.blockId.trim()
+        : null,
+    noteId: value.noteId.trim(),
+    runId:
+      typeof value.runId === "string" && value.runId.trim().length > 0 ? value.runId.trim() : null
+  };
 }
 
 function normalizeManagedDataNoteTargetId(value: unknown, fallbackId: string): string {

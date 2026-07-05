@@ -221,6 +221,20 @@ export interface ListIntegralNoteRunsResult {
   runs: IntegralBlockRunRecord[];
 }
 
+export interface PromoteIntegralNoteArtifactRequest {
+  destinationDirectoryPath: string;
+  destinationName?: string | null;
+  sourceNotePath: string;
+  sourceRelativePath: string;
+}
+
+export interface PromoteIntegralNoteArtifactResult {
+  entityType: IntegralManagedDataEntityType;
+  managedDataId: string;
+  markdownTarget: string;
+  promotedRelativePath: string;
+}
+
 export function normalizeIntegralSlotExtension(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
     return null;

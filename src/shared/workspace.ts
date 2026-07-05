@@ -52,6 +52,8 @@ import type {
   IntegralManagedDataTrackingIssue,
   ListIntegralNoteRunsRequest,
   ListIntegralNoteRunsResult,
+  PromoteIntegralNoteArtifactRequest,
+  PromoteIntegralNoteArtifactResult,
   ResolveIntegralManagedDataTrackingIssueRequest
 } from "./integral";
 import type {
@@ -470,6 +472,9 @@ export interface IntegralNotesApi {
   listIntegralNoteRuns: (
     request: ListIntegralNoteRunsRequest
   ) => Promise<ListIntegralNoteRunsResult>;
+  promoteIntegralNoteArtifact: (
+    request: PromoteIntegralNoteArtifactRequest
+  ) => Promise<PromoteIntegralNoteArtifactResult>;
   executeIntegralAction: (
     request: ExecuteIntegralActionRequest
   ) => Promise<ExecuteIntegralActionResult>;

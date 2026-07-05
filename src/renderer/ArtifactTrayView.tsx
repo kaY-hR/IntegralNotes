@@ -53,10 +53,17 @@ export function collectNoteTrayFiles(
 }
 
 interface TrayRunSection {
+  directories: TrayFileItem[];
   files: TrayFileItem[];
   record: IntegralBlockRunRecord | null;
   runDirectoryPath: string;
   runId: string;
+}
+
+interface TrayPromoteState {
+  destinationDirectoryPath: string;
+  name: string;
+  sourceRelativePath: string;
 }
 
 export function ArtifactTrayView({
@@ -69,6 +76,9 @@ export function ArtifactTrayView({
   const [runRecords, setRunRecords] = useState<IntegralBlockRunRecord[]>([]);
   const [expandedRunIds, setExpandedRunIds] = useState<Set<string>>(new Set());
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const [promoteState, setPromoteState] = useState<TrayPromoteState | null>(null);
+  const [promoteBusy, setPromoteBusy] = useState(false);
+  const [promoteMessage, setPromoteMessage] = useState<string | null>(null);
 
   const noteFolderPath = noteId ? `${STORAGE_NOTES_PREFIX}/${noteId}` : null;
 
@@ -131,6 +141,9 @@ export function ArtifactTrayView({
       }
 
       sections.set(runEntry.name, {
+        directories: (runEntry.children ?? [])
+          .filter((entry) => entry.kind === "directory")
+          .map((entry) => toTrayFileItem(entry, noteFolderPath)),
         files: collectFilesRecursively(runEntry, noteFolderPath),
         record: recordByRunId.get(runEntry.name) ?? null,
         runDirectoryPath: runEntry.relativePath,
@@ -141,6 +154,7 @@ export function ArtifactTrayView({
     for (const record of runRecords) {
       if (!sections.has(record.runId)) {
         sections.set(record.runId, {
+          directories: [],
           files: [],
           record,
           runDirectoryPath: record.runDirectoryPath,
@@ -167,6 +181,48 @@ export function ArtifactTrayView({
       .catch(() => {});
   };
 
+  const startPromote = async (item: TrayFileItem): Promise<void> => {
+    setPromoteMessage(null);
+    const initialDirectory = item.name.toLowerCase().endsWith(".py") ? "scripts" : null;
+    const directory = await window.integralNotes
+      .selectWorkspaceDirectory(initialDirectory)
+      .catch(() => null);
+
+    if (!directory) {
+      return;
+    }
+
+    setPromoteState({
+      destinationDirectoryPath: directory,
+      name: item.name,
+      sourceRelativePath: item.relativePath
+    });
+  };
+
+  const confirmPromote = async (): Promise<void> => {
+    if (!promoteState || !notePath || promoteBusy) {
+      return;
+    }
+
+    setPromoteBusy(true);
+    setPromoteMessage(null);
+
+    try {
+      const result = await window.integralNotes.promoteIntegralNoteArtifact({
+        destinationDirectoryPath: promoteState.destinationDirectoryPath,
+        destinationName: promoteState.name.trim() || null,
+        sourceNotePath: notePath,
+        sourceRelativePath: promoteState.sourceRelativePath
+      });
+      setPromoteMessage(`✓ /${result.promotedRelativePath} へ昇格しました`);
+      setPromoteState(null);
+    } catch (error) {
+      setPromoteMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPromoteBusy(false);
+    }
+  };
+
   if (!notePath) {
     return (
       <div className="artifact-tray artifact-tray--empty">
@@ -185,29 +241,45 @@ export function ArtifactTrayView({
     );
   }
 
-  const renderFileRow = (item: TrayFileItem): JSX.Element => (
+  const renderRow = (item: TrayFileItem, isDirectory = false): JSX.Element => (
     <div className="artifact-tray__file" key={item.relativePath}>
       <button
         className="artifact-tray__file-open"
         onClick={() => {
-          onOpenFile(item.relativePath);
+          if (isDirectory) {
+            onRevealInFileManager(item.relativePath);
+          } else {
+            onOpenFile(item.relativePath);
+          }
         }}
         title={`/${item.relativePath}`}
         type="button"
       >
-        {item.trayRelativePath}
+        {isDirectory ? `${item.trayRelativePath}/` : item.trayRelativePath}
       </button>
       <div className="artifact-tray__file-actions">
         <button
           className="artifact-tray__file-action"
           onClick={() => {
-            copyEmbedMarkdown(item);
+            void startPromote(item);
           }}
-          title="embed 用 Markdown をコピー"
+          title="workspace へ昇格（copy して managed data 登録）"
           type="button"
         >
-          {copiedPath === item.relativePath ? "済" : "![]"}
+          ↑
         </button>
+        {!isDirectory ? (
+          <button
+            className="artifact-tray__file-action"
+            onClick={() => {
+              copyEmbedMarkdown(item);
+            }}
+            title="embed 用 Markdown をコピー"
+            type="button"
+          >
+            {copiedPath === item.relativePath ? "済" : "![]"}
+          </button>
+        ) : null}
         <button
           className="artifact-tray__file-action"
           onClick={() => {
@@ -221,9 +293,62 @@ export function ArtifactTrayView({
       </div>
     </div>
   );
+  const renderFileRow = (item: TrayFileItem): JSX.Element => renderRow(item);
 
   return (
     <div className="artifact-tray">
+      {promoteState ? (
+        <div className="artifact-tray__promote">
+          <div className="artifact-tray__promote-destination" title={promoteState.sourceRelativePath}>
+            → /{promoteState.destinationDirectoryPath}/
+          </div>
+          <input
+            autoFocus
+            className="artifact-tray__promote-name"
+            onChange={(event) => {
+              setPromoteState((current) =>
+                current ? { ...current, name: event.target.value } : current
+              );
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                void confirmPromote();
+              } else if (event.key === "Escape") {
+                setPromoteState(null);
+              }
+            }}
+            spellCheck={false}
+            type="text"
+            value={promoteState.name}
+          />
+          <div className="artifact-tray__promote-actions">
+            <button
+              className="artifact-tray__file-action"
+              disabled={promoteBusy}
+              onClick={() => {
+                void confirmPromote();
+              }}
+              type="button"
+            >
+              {promoteBusy ? "..." : "昇格"}
+            </button>
+            <button
+              className="artifact-tray__file-action"
+              disabled={promoteBusy}
+              onClick={() => {
+                setPromoteState(null);
+              }}
+              type="button"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {promoteMessage ? (
+        <p className="artifact-tray__promote-message">{promoteMessage}</p>
+      ) : null}
       {rootFiles.length > 0 ? (
         <section className="artifact-tray__section">
           <div className="artifact-tray__section-header">
@@ -288,11 +413,12 @@ export function ArtifactTrayView({
 
                 {isExpanded ? (
                   <div className="artifact-tray__run-body">
+                    {section.directories.map((item) => renderRow(item, true))}
                     {section.files.length > 0 ? (
                       section.files.map(renderFileRow)
-                    ) : (
+                    ) : section.directories.length === 0 ? (
                       <p className="artifact-tray__placeholder">（ファイルなし）</p>
-                    )}
+                    ) : null}
                   </div>
                 ) : null}
               </div>
